@@ -9,6 +9,7 @@ from flask import Flask, send_from_directory
 
 from backend.config import BASE_DIR, get_app_config
 from backend.db import init_db
+from backend.reminder_service import ReminderScheduler
 from backend.routes import api_bp
 
 
@@ -30,6 +31,15 @@ def create_app(db_path: Optional[str | Path] = None, start_scheduler: bool = Tru
 
     init_db(resolved_db_path)
     app.register_blueprint(api_bp)
+
+    if start_scheduler:
+        scheduler = ReminderScheduler(
+            db_path=resolved_db_path,
+            default_settings=cfg["default_settings"],
+            interval_seconds=30,
+        )
+        scheduler.start()
+        app.extensions["reminder_scheduler"] = scheduler
 
     @app.get("/")
     def index():

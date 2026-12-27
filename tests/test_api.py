@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from backend import create_app
-from backend.db import init_db
-from backend.repositories import ImportantDayRepository, TaskRepository
+from backend.reminder_service import run_reminder_check
+from backend.repositories import ImportantDayRepository, SettingRepository, TaskRepository
 
 
 class Stage1ApiTests(unittest.TestCase):
@@ -184,6 +184,222 @@ class Stage1ApiTests(unittest.TestCase):
         imp_id = api_create.get_json()["important_day"]["id"]
         self.assertEqual(self.client.patch(f"/api/important-days/{imp_id}", json={"title": "高考"}).status_code, 200)
         self.assertEqual(self.client.delete(f"/api/important-days/{imp_id}").status_code, 200)
+
+
+class Stage2ReminderTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "test_reminder.db"
+        self.app = create_app(db_path=self.db_path, start_scheduler=False)
+        self.client = self.app.test_client()
+        self.task_repo = TaskRepository(self.db_path)
+        self.setting_repo = SettingRepository(self.db_path)
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def _enable_email_settings(self) -> None:
+        self.setting_repo.update_settings(
+            {
+                "email_enabled": True,
+                "smtp_provider": "qq",
+                "smtp_host": "smtp.qq.com",
+                "smtp_port": 465,
+                "smtp_use_ssl": True,
+                "smtp_user": "sender@qq.com",
+                "smtp_password": "fake-auth-code",
+                "recipient_email": "receiver@163.com",
+                "date_only_reminder_hour": "09:00",
+            }
+        )
+
+    def test_date_only_task_reminds_once_day_before(self) -> None:
+        self._enable_email_settings()
+        self.task_repo.create_task(
+            {
+                "title": "提交实验报告",
+                "quadrant": "urgent_important",
+                "due_date": "2027-03-10",
+            }
+        )
+        sent_emails = []
+
+        def fake_sender(cfg, subject, body, to_email):
+            sent_emails.append((subject, body, to_email))
+            return True, ""
+
+        # 前 2 天：不触发
+        r1 = run_reminder_check(self.db_path, now=datetime(2027, 3, 8, 12, 0), email_sender=fake_sender)
+        self.assertEqual(len(r1), 0)
+
+        # 前 1 天 08:59：未到默认 09:00，不触发
+        r2 = run_reminder_check(self.db_path, now=datetime(2027, 3, 9, 8, 59), email_sender=fake_sender)
+        self.assertEqual(len(r2), 0)
+
+        # 前 1 天 09:00：触发 1 次
+        r3 = run_reminder_check(self.db_path, now=datetime(2027, 3, 9, 9, 0), email_sender=fake_sender)
+        self.assertEqual(len(r3), 1)
+        self.assertEqual(r3[0]["kind"], "reminder_1d")
+        self.assertEqual(r3[0]["email_status"], "sent")
+        self.assertEqual(len(sent_emails), 1)
+        self.assertEqual(sent_emails[0][2], "receiver@163.com")
+
+        # 当天临近也不再触发第二次（因为无具体时间点）
+        r4 = run_reminder_check(self.db_path, now=datetime(2027, 3, 10, 23, 0), email_sender=fake_sender)
+        self.assertEqual(len(r4), 0)
+        self.assertEqual(len(sent_emails), 1)
+
+    def test_timed_task_reminds_1d_and_1h(self) -> None:
+        self._enable_email_settings()
+        self.task_repo.create_task(
+            {
+                "title": "小组线上会议",
+                "quadrant": "not_urgent_important",
+                "due_date": "2027-03-10",
+                "due_time": "15:00",
+            }
+        )
+        sent_emails = []
+
+        def fake_sender(cfg, subject, body, to_email):
+            sent_emails.append(subject)
+            return True, ""
+
+        # 前 1 天 14:59 不触发
+        self.assertEqual(
+            len(run_reminder_check(self.db_path, now=datetime(2027, 3, 9, 14, 59), email_sender=fake_sender)),
+            0,
+        )
+        # 前 1 天 15:00 触发 reminder_1d
+        r_1d = run_reminder_check(self.db_path, now=datetime(2027, 3, 9, 15, 0), email_sender=fake_sender)
+        self.assertEqual(len(r_1d), 1)
+        self.assertEqual(r_1d[0]["kind"], "reminder_1d")
+
+        # 重复扫描不重发
+        self.assertEqual(
+            len(run_reminder_check(self.db_path, now=datetime(2027, 3, 9, 16, 0), email_sender=fake_sender)),
+            0,
+        )
+
+        # 前 1 小时 14:00 触发 reminder_1h
+        r_1h = run_reminder_check(self.db_path, now=datetime(2027, 3, 10, 14, 0), email_sender=fake_sender)
+        self.assertEqual(len(r_1h), 1)
+        self.assertEqual(r_1h[0]["kind"], "reminder_1h")
+        self.assertEqual(len(sent_emails), 2)
+
+        # 再次扫描不重发
+        self.assertEqual(
+            len(run_reminder_check(self.db_path, now=datetime(2027, 3, 10, 14, 30), email_sender=fake_sender)),
+            0,
+        )
+
+    def test_late_created_timed_task_sends_single_1h_reminder(self) -> None:
+        self._enable_email_settings()
+        task = self.task_repo.create_task(
+            {
+                "title": "临时面试",
+                "quadrant": "urgent_important",
+                "due_date": "2027-03-10",
+                "due_time": "15:00",
+            }
+        )
+        sent = []
+
+        def fake_sender(cfg, subject, body, to_email):
+            sent.append(subject)
+            return True, ""
+
+        r1 = run_reminder_check(self.db_path, now=datetime(2027, 3, 10, 14, 20), email_sender=fake_sender)
+        self.assertEqual(len(r1), 1)
+        self.assertEqual(r1[0]["kind"], "reminder_1h")
+        self.assertEqual(len(sent), 1)
+
+        # 验证 reminded_1d_at 与 reminded_1h_at 均已标记
+        refreshed = self.task_repo.get_task(task["id"])
+        self.assertIsNotNone(refreshed["reminded_1d_at"])
+        self.assertIsNotNone(refreshed["reminded_1h_at"])
+
+        # 后续扫描不会再补发 1d
+        r2 = run_reminder_check(self.db_path, now=datetime(2027, 3, 10, 14, 40), email_sender=fake_sender)
+        self.assertEqual(len(r2), 0)
+
+    def test_done_task_never_reminds_and_email_failure_is_recorded(self) -> None:
+        self._enable_email_settings()
+        done_task = self.task_repo.create_task(
+            {
+                "title": "已完成的作业",
+                "quadrant": "urgent_important",
+                "due_date": "2027-03-10",
+                "status": "done",
+            }
+        )
+        self.assertEqual(done_task["status"], "done")
+
+        self.task_repo.create_task(
+            {
+                "title": "未完成的作业",
+                "quadrant": "urgent_important",
+                "due_date": "2027-03-10",
+            }
+        )
+
+        def fail_sender(cfg, subject, body, to_email):
+            return False, "授权码错误"
+
+        triggered = run_reminder_check(self.db_path, now=datetime(2027, 3, 9, 10, 0), email_sender=fail_sender)
+        self.assertEqual(len(triggered), 1)
+        self.assertEqual(triggered[0]["email_status"], "failed")
+        self.assertEqual(triggered[0]["email_error"], "授权码错误")
+
+    def test_settings_masking_and_notification_read_api(self) -> None:
+        put_resp = self.client.put(
+            "/api/settings",
+            json={
+                "email_enabled": True,
+                "smtp_provider": "163",
+                "smtp_host": "smtp.163.com",
+                "smtp_port": 465,
+                "smtp_use_ssl": True,
+                "smtp_user": "me@163.com",
+                "smtp_password": "secret-password",
+                "recipient_email": "me@163.com",
+            },
+        )
+        self.assertEqual(put_resp.status_code, 200)
+        pub = put_resp.get_json()["settings"]
+        self.assertNotIn("smtp_password", pub)
+        self.assertTrue(pub["smtp_password_set"])
+
+        # 留空密码更新其他字段，不应清空原有密码
+        keep_resp = self.client.put(
+            "/api/settings",
+            json={"smtp_password": "", "date_only_reminder_hour": "08:30"},
+        )
+        self.assertEqual(keep_resp.status_code, 200)
+        self.assertTrue(keep_resp.get_json()["settings"]["smtp_password_set"])
+        self.assertEqual(self.setting_repo.get_settings()["smtp_password"], "secret-password")
+
+        # 触发一条应用内提醒并测试已读接口
+        self.client.put("/api/settings", json={"email_enabled": False})
+        self.task_repo.create_task(
+            {
+                "title": "立刻提醒的任务",
+                "quadrant": "urgent_important",
+                "due_date": "2020-01-01",
+            }
+        )
+        check_resp = self.client.post("/api/reminders/check-now")
+        self.assertEqual(check_resp.status_code, 200)
+        self.assertEqual(check_resp.get_json()["triggered_count"], 1)
+
+        list_resp = self.client.get("/api/notifications")
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertEqual(list_resp.get_json()["unread_count"], 1)
+        notif_id = list_resp.get_json()["notifications"][0]["id"]
+
+        read_resp = self.client.post(f"/api/notifications/{notif_id}/read")
+        self.assertEqual(read_resp.status_code, 200)
+        self.assertEqual(read_resp.get_json()["unread_count"], 0)
 
 
 if __name__ == "__main__":

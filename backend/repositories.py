@@ -539,3 +539,221 @@ class ImportantDayRepository:
                 return cursor.rowcount > 0
         finally:
             conn.close()
+
+
+SETTING_KEYS = (
+    "email_enabled",
+    "smtp_provider",
+    "smtp_host",
+    "smtp_port",
+    "smtp_use_ssl",
+    "smtp_user",
+    "smtp_password",
+    "recipient_email",
+    "date_only_reminder_hour",
+)
+
+
+class SettingRepository:
+    """应用设置仓储：从 SQLite 读写，缺失项回退到 .env 默认配置。"""
+
+    def __init__(self, db_path: str | Path, defaults: Optional[Dict[str, Any]] = None) -> None:
+        self.db_path = Path(db_path)
+        self.defaults = defaults or {}
+
+    def get_settings(self) -> Dict[str, Any]:
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            stored = {row["key"]: row["value"] for row in rows}
+        finally:
+            conn.close()
+
+        def _get_raw(key: str, fallback: Any = "") -> Any:
+            if key in stored:
+                return stored[key]
+            return self.defaults.get(key, fallback)
+
+        try:
+            smtp_port = int(_get_raw("smtp_port", 465))
+        except (TypeError, ValueError):
+            smtp_port = 465
+
+        provider = str(_get_raw("smtp_provider", "qq")).strip().lower()
+        if provider not in ("qq", "163", "custom"):
+            provider = "custom"
+
+        return {
+            "email_enabled": _to_bool_int(_get_raw("email_enabled", False)) == 1,
+            "smtp_provider": provider,
+            "smtp_host": str(_get_raw("smtp_host", "smtp.qq.com")).strip(),
+            "smtp_port": smtp_port,
+            "smtp_use_ssl": _to_bool_int(_get_raw("smtp_use_ssl", True), default=1) == 1,
+            "smtp_user": str(_get_raw("smtp_user", "")).strip(),
+            "smtp_password": str(_get_raw("smtp_password", "")).strip(),
+            "recipient_email": str(_get_raw("recipient_email", "")).strip(),
+            "date_only_reminder_hour": str(_get_raw("date_only_reminder_hour", "09:00")).strip() or "09:00",
+        }
+
+    def get_public_settings(self) -> Dict[str, Any]:
+        """返回给前端的安全配置视图（隐藏 SMTP 授权码明文）。"""
+        settings = self.get_settings()
+        password = settings.pop("smtp_password", "")
+        settings["smtp_password_set"] = bool(password)
+        return settings
+
+    def update_settings(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        current = self.get_settings()
+
+        if "email_enabled" in data:
+            current["email_enabled"] = _to_bool_int(data.get("email_enabled")) == 1
+
+        if "smtp_provider" in data:
+            provider = str(data.get("smtp_provider", "")).strip().lower()
+            if provider not in ("qq", "163", "custom"):
+                raise ValidationError("不支持的邮箱类型，请选择 qq / 163 / custom")
+            current["smtp_provider"] = provider
+
+        if "smtp_host" in data:
+            current["smtp_host"] = str(data.get("smtp_host", "") or "").strip()
+
+        if "smtp_port" in data:
+            try:
+                port = int(data.get("smtp_port"))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("SMTP 端口必须是数字") from exc
+            if not (1 <= port <= 65535):
+                raise ValidationError("SMTP 端口必须在 1-65535 之间")
+            current["smtp_port"] = port
+
+        if "smtp_use_ssl" in data:
+            current["smtp_use_ssl"] = _to_bool_int(data.get("smtp_use_ssl")) == 1
+
+        if "smtp_user" in data:
+            current["smtp_user"] = str(data.get("smtp_user", "") or "").strip()
+
+        if "smtp_password" in data:
+            new_pwd = str(data.get("smtp_password", "") or "").strip()
+            # 前端留空时保留原有授权码，避免编辑其他项时意外清空
+            if new_pwd:
+                current["smtp_password"] = new_pwd
+
+        if "clear_smtp_password" in data and _to_bool_int(data.get("clear_smtp_password")) == 1:
+            current["smtp_password"] = ""
+
+        if "recipient_email" in data:
+            current["recipient_email"] = str(data.get("recipient_email", "") or "").strip()
+
+        if "date_only_reminder_hour" in data:
+            validated_hour = validate_time_str(data.get("date_only_reminder_hour"), "纯日期提醒时刻")
+            current["date_only_reminder_hour"] = validated_hour or "09:00"
+
+        conn = get_connection(self.db_path)
+        try:
+            with conn:
+                for key in SETTING_KEYS:
+                    val = current[key]
+                    if isinstance(val, bool):
+                        serialized = "true" if val else "false"
+                    else:
+                        serialized = str(val)
+                    conn.execute(
+                        """
+                        INSERT INTO settings (key, value) VALUES (?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                        """,
+                        (key, serialized),
+                    )
+        finally:
+            conn.close()
+
+        return self.get_public_settings()
+
+
+class NotificationRepository:
+    """应用内通知记录仓储（供顶栏通知铃铛和浏览器弹窗轮询使用）。"""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = Path(db_path)
+
+    @staticmethod
+    def _serialize(row: Any) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "task_id": row["task_id"],
+            "kind": row["kind"],
+            "title": row["title"],
+            "message": row["message"],
+            "email_status": row["email_status"],
+            "email_error": row["email_error"],
+            "is_read": bool(row["is_read"]),
+            "created_at": row["created_at"],
+        }
+
+    def create_notification(
+        self,
+        *,
+        task_id: Optional[int],
+        kind: str,
+        title: str,
+        message: str,
+        email_status: str = "skipped",
+        email_error: str = "",
+    ) -> Dict[str, Any]:
+        created_at = now_iso()
+        conn = get_connection(self.db_path)
+        try:
+            with conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO notifications (
+                        task_id, kind, title, message, email_status, email_error, is_read, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+                    """,
+                    (task_id, kind, title, message, email_status, email_error, created_at),
+                )
+                notif_id = cursor.lastrowid
+            row = conn.execute("SELECT * FROM notifications WHERE id = ?", (notif_id,)).fetchone()
+            return self._serialize(row)
+        finally:
+            conn.close()
+
+    def list_notifications(self, unread_only: bool = False, limit: int = 50) -> List[Dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 200))
+        where_sql = "WHERE is_read = 0" if unread_only else ""
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM notifications {where_sql} ORDER BY id DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+            return [self._serialize(row) for row in rows]
+        finally:
+            conn.close()
+
+    def count_unread(self) -> int:
+        conn = get_connection(self.db_path)
+        try:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM notifications WHERE is_read = 0").fetchone()
+            return int(row["cnt"])
+        finally:
+            conn.close()
+
+    def mark_read(self, notif_id: int) -> bool:
+        conn = get_connection(self.db_path)
+        try:
+            with conn:
+                cursor = conn.execute("UPDATE notifications SET is_read = 1 WHERE id = ?", (notif_id,))
+                return cursor.rowcount > 0
+        finally:
+            conn.close()
+
+    def mark_all_read(self) -> int:
+        conn = get_connection(self.db_path)
+        try:
+            with conn:
+                cursor = conn.execute("UPDATE notifications SET is_read = 1 WHERE is_read = 0")
+                return cursor.rowcount
+        finally:
+            conn.close()
+

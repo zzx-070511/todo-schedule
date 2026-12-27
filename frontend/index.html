@@ -16,14 +16,29 @@
       <button type="button" class="nav-btn active" data-tab="quadrants">四象限</button>
       <button type="button" class="nav-btn" data-tab="calendar">日历</button>
       <button type="button" class="nav-btn" data-tab="important-days">重要日</button>
+      <button type="button" class="nav-btn" data-tab="settings">提醒设置</button>
     </nav>
-    <div class="header-actions" id="header-actions"></div>
+    <div class="header-actions" id="header-actions">
+      <div class="notif-wrapper">
+        <button type="button" class="btn btn-sm" id="notif-bell-btn" title="查看提醒记录">
+          提醒 <span class="badge hidden" id="notif-badge">0</span>
+        </button>
+        <div class="notif-dropdown hidden" id="notif-dropdown">
+          <div class="notif-dropdown-header">
+            <strong>提醒记录</strong>
+            <button type="button" class="btn btn-sm" id="notif-read-all-btn">全部已读</button>
+          </div>
+          <div id="notif-list" class="notif-list"></div>
+        </div>
+      </div>
+    </div>
   </header>
 
   <main class="app-main">
     <section id="view-quadrants" class="view active"></section>
     <section id="view-calendar" class="view"></section>
     <section id="view-important-days" class="view"></section>
+    <section id="view-settings" class="view"></section>
   </main>
 
   <div id="modal-root" class="modal-backdrop hidden">
