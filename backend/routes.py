@@ -3,21 +3,121 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Dict, List
+from pathlib import Path
+from typing import Dict, List, Optional
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, jsonify, request, send_from_directory
 
-from backend.config import SMTP_PRESETS
+from backend.config import BASE_DIR, SMTP_PRESETS
+from backend.holidays import get_holidays_for_month
 from backend.reminder_service import run_reminder_check, send_smtp_email
 from backend.repositories import (
+    IMPORTANT_DAY_ICONS,
+    VALID_QUADRANTS,
     ImportantDayRepository,
     NotificationRepository,
     SettingRepository,
     TaskRepository,
     ValidationError,
+    export_backup_data,
+    import_backup_data,
 )
 
 api_bp = Blueprint("api", __name__, url_prefix="/api")
+
+QUADRANT_ART_SLOT = {
+    "urgent_important": "q1",
+    "not_urgent_important": "q2",
+    "urgent_not_important": "q3",
+    "not_urgent_not_important": "q4",
+}
+
+THEME_CATALOG: List[dict] = [
+    {
+        "id": "minimal",
+        "name": "极简白纸",
+        "tagline": "零插画干扰 · 专注纯粹",
+        "is_dark": False,
+        "has_art": False,
+        "has_seal_stamp": False,
+        "swatches": ["#ffffff", "#e5534b", "#2f8f73", "#d4a024"],
+    },
+    {
+        "id": "puppy",
+        "name": "奶油绘本小狗",
+        "tagline": "暖奶油手账 · 治愈绘本水彩",
+        "is_dark": False,
+        "has_art": True,
+        "has_seal_stamp": False,
+        "swatches": ["#faf6ee", "#f3a799", "#8ecdb2", "#b8a8e3"],
+    },
+    {
+        "id": "ink_cat",
+        "name": "国风水墨小猫",
+        "tagline": "宣纸墨韵 · 完成盖朱砂印",
+        "is_dark": False,
+        "has_art": True,
+        "has_seal_stamp": True,
+        "swatches": ["#f7f3ea", "#c9382b", "#467d6a", "#26282c"],
+    },
+    {
+        "id": "seal",
+        "name": "糯米团海豹",
+        "tagline": "海盐冰蓝 · 清爽软糯治愈",
+        "is_dark": False,
+        "has_art": True,
+        "has_seal_stamp": False,
+        "swatches": ["#f3fafd", "#ef7264", "#6bbcd4", "#9caee6"],
+    },
+    {
+        "id": "capybara",
+        "name": "卡皮时间官",
+        "tagline": "暖柚橘茶 · 佛系反差破防",
+        "is_dark": False,
+        "has_art": True,
+        "has_seal_stamp": False,
+        "swatches": ["#fbf6ee", "#eb7e3d", "#74a875", "#b4845a"],
+    },
+    {
+        "id": "starry",
+        "name": "星夜疗愈",
+        "tagline": "护眼暗色 · 温柔暮蓝星光",
+        "is_dark": True,
+        "has_art": False,
+        "has_seal_stamp": False,
+        "swatches": ["#15192b", "#f08c7d", "#6ed4bf", "#a799f2"],
+    },
+]
+
+ALLOWED_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+
+
+def _custom_themes_dir() -> Path:
+    db_path = Path(current_app.config["DB_PATH"])
+    return db_path.parent / "custom_themes"
+
+
+def _find_theme_art_url(theme_id: str, slot: str) -> Optional[str]:
+    theme_dir = BASE_DIR / "frontend" / "static" / "assets" / "themes" / theme_id
+    for ext in (".jpg", ".jpeg", ".png", ".webp", ".svg"):
+        candidate = theme_dir / f"{slot}{ext}"
+        if candidate.exists():
+            version = int(candidate.stat().st_mtime)
+            return f"/static/assets/themes/{theme_id}/{slot}{ext}?v={version}"
+    return None
+
+
+def _find_custom_bg_file(quadrant: str) -> Optional[Path]:
+    custom_dir = _custom_themes_dir()
+    if not custom_dir.exists():
+        return None
+    slot = QUADRANT_ART_SLOT[quadrant]
+    for ext in ALLOWED_IMAGE_EXTS:
+        candidate = custom_dir / f"{slot}{ext}"
+        if candidate.exists():
+            return candidate
+    return None
 
 
 def _task_repo() -> TaskRepository:
@@ -84,10 +184,10 @@ def get_task(task_id: int):
 
 @api_bp.patch("/tasks/<int:task_id>")
 def update_task(task_id: int):
-    task = _task_repo().update_task(task_id, _json_body())
+    task, next_task = _task_repo().update_task_with_repeat(task_id, _json_body())
     if not task:
         return jsonify({"error": "未找到该待办事项"}), 404
-    return jsonify({"task": task})
+    return jsonify({"task": task, "next_task": next_task})
 
 
 @api_bp.delete("/tasks/<int:task_id>")
@@ -128,6 +228,24 @@ def get_calendar():
             "year": year,
             "month": month,
             "days": days_map,
+            "holidays": get_holidays_for_month(year, month),
+        }
+    )
+
+
+@api_bp.get("/important-days/icons")
+def list_important_day_icons():
+    return jsonify(
+        {
+            "icons": [
+                {
+                    "key": item["key"],
+                    "label": item["label"],
+                    "keywords": list(item["keywords"]),
+                    "url": f"/static/assets/stickers/{item['key']}.png",
+                }
+                for item in IMPORTANT_DAY_ICONS
+            ]
         }
     )
 
@@ -237,3 +355,106 @@ def check_reminders_now():
             "triggered": triggered,
         }
     )
+
+
+@api_bp.get("/themes")
+def list_themes():
+    themes_out = []
+    for item in THEME_CATALOG:
+        art_urls = {}
+        is_placeholder = False
+        if item["has_art"]:
+            for quadrant, slot in QUADRANT_ART_SLOT.items():
+                url = _find_theme_art_url(item["id"], slot)
+                if url:
+                    art_urls[quadrant] = url
+                    if ".svg" in url:
+                        is_placeholder = True
+        themes_out.append({**item, "art_urls": art_urls, "is_placeholder": is_placeholder})
+
+    custom_urls = {}
+    for quadrant in VALID_QUADRANTS:
+        bg_file = _find_custom_bg_file(quadrant)
+        if bg_file is not None:
+            version = int(bg_file.stat().st_mtime)
+            custom_urls[quadrant] = f"/api/themes/custom-bg/{quadrant}?v={version}"
+
+    return jsonify({"themes": themes_out, "custom_urls": custom_urls})
+
+
+@api_bp.get("/themes/custom-bg/<quadrant>")
+def get_custom_bg(quadrant: str):
+    if quadrant not in VALID_QUADRANTS:
+        return jsonify({"error": "无效的象限名称"}), 400
+    bg_file = _find_custom_bg_file(quadrant)
+    if bg_file is None:
+        return jsonify({"error": "未设置自定义背景"}), 404
+    return send_from_directory(str(bg_file.parent), bg_file.name)
+
+
+@api_bp.post("/themes/custom-bg/<quadrant>")
+def upload_custom_bg(quadrant: str):
+    if quadrant not in VALID_QUADRANTS:
+        raise ValidationError("无效的象限名称")
+    file = request.files.get("file")
+    if file is None or not file.filename:
+        raise ValidationError("请选择要上传的图片文件")
+
+    ext = Path(file.filename).suffix.lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise ValidationError("仅支持上传 jpg / jpeg / png / webp 图片")
+
+    content = file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise ValidationError("图片大小不能超过 5MB")
+
+    custom_dir = _custom_themes_dir()
+    custom_dir.mkdir(parents=True, exist_ok=True)
+    slot = QUADRANT_ART_SLOT[quadrant]
+    for old_ext in ALLOWED_IMAGE_EXTS:
+        old_path = custom_dir / f"{slot}{old_ext}"
+        if old_path.exists():
+            old_path.unlink()
+
+    target = custom_dir / f"{slot}{ext}"
+    target.write_bytes(content)
+    version = int(target.stat().st_mtime)
+    return jsonify(
+        {
+            "ok": True,
+            "quadrant": quadrant,
+            "url": f"/api/themes/custom-bg/{quadrant}?v={version}",
+        }
+    )
+
+
+@api_bp.delete("/themes/custom-bg/<quadrant>")
+def delete_custom_bg(quadrant: str):
+    if quadrant not in VALID_QUADRANTS:
+        raise ValidationError("无效的象限名称")
+    custom_dir = _custom_themes_dir()
+    slot = QUADRANT_ART_SLOT[quadrant]
+    removed = False
+    for ext in ALLOWED_IMAGE_EXTS:
+        candidate = custom_dir / f"{slot}{ext}"
+        if candidate.exists():
+            candidate.unlink()
+            removed = True
+    return jsonify({"ok": True, "removed": removed})
+
+
+@api_bp.get("/backup/export")
+def export_backup():
+    defaults = current_app.config["APP_CONFIG"]["default_settings"]
+    data = export_backup_data(current_app.config["DB_PATH"], defaults=defaults)
+    return jsonify(data)
+
+
+@api_bp.post("/backup/import")
+def import_backup():
+    body = _json_body()
+    mode = str(body.get("mode", "merge")).strip().lower()
+    payload = body.get("data") if "data" in body else body
+    defaults = current_app.config["APP_CONFIG"]["default_settings"]
+    result = import_backup_data(current_app.config["DB_PATH"], payload, mode=mode, defaults=defaults)
+    return jsonify({"ok": True, **result})

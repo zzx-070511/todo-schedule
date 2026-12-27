@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 370">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f7fbfe"/>
+      <stop offset="100%" stop-color="#e5eafa"/>
+    </linearGradient>
+  </defs>
+  <rect width="660" height="370" fill="url(#bg)"/>
+  <!-- 融化成海豹年糕饼 -->
+  <g transform="translate(515,274)">
+    <ellipse cx="0" cy="0" rx="86" ry="26" fill="#ffffff" stroke="#6c7d91" stroke-width="3"/>
+    <ellipse cx="-42" cy="-2" rx="7" ry="4" fill="#ffb8c2" opacity="0.75"/>
+    <ellipse cx="10" cy="-2" rx="7" ry="4" fill="#ffb8c2" opacity="0.75"/>
+    <path d="M-32 -6 Q-26 -2 -20 -6" stroke="#475569" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+    <path d="M-8 -6 Q-2 -2 4 -6" stroke="#475569" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+    <circle cx="52" cy="-34" r="10" fill="#d8ecfb" stroke="#7da4c4" stroke-width="1.5" opacity="0.8"/>
+    <circle cx="72" cy="-54" r="6" fill="#d8ecfb" stroke="#7da4c4" stroke-width="1.5" opacity="0.65"/>
+  </g>
+</svg>

@@ -3,11 +3,12 @@
 .env.local
 .env.*.local
 
-# 本地 SQLite 数据库文件（保留 data/.gitkeep）
+# 本地 SQLite 数据库与用户私人自定义背景（绝不提交到 GitHub）
 data/*.db
 data/*.db-*
 data/*.sqlite
 data/*.sqlite3
+data/custom_themes/
 
 # Python 缓存与虚拟环境
 __pycache__/

@@ -38,6 +38,7 @@ def init_db(db_path: str | Path) -> None:
                     status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'done')),
                     due_date TEXT,
                     due_time TEXT,
+                    repeat_rule TEXT NOT NULL DEFAULT 'none',
                     reminder_enabled INTEGER NOT NULL DEFAULT 0,
                     reminded_1d_at TEXT,
                     reminded_1h_at TEXT,
@@ -55,6 +56,7 @@ def init_db(db_path: str | Path) -> None:
                     title TEXT NOT NULL,
                     target_date TEXT NOT NULL,
                     mode TEXT NOT NULL DEFAULT 'auto' CHECK (mode IN ('auto', 'countdown', 'countup')),
+                    icon TEXT NOT NULL DEFAULT 'auto',
                     notes TEXT NOT NULL DEFAULT '',
                     repeat_yearly INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
@@ -84,5 +86,13 @@ def init_db(db_path: str | Path) -> None:
                 CREATE INDEX IF NOT EXISTS idx_notifications_is_read ON notifications(is_read);
                 """
             )
+            # 无损增量迁移（兼容阶段 1/2 已有本地 SQLite 数据库）
+            task_cols = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+            if "repeat_rule" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN repeat_rule TEXT NOT NULL DEFAULT 'none'")
+
+            imp_cols = {row["name"] for row in conn.execute("PRAGMA table_info(important_days)").fetchall()}
+            if "icon" not in imp_cols:
+                conn.execute("ALTER TABLE important_days ADD COLUMN icon TEXT NOT NULL DEFAULT 'auto'")
     finally:
         conn.close()

@@ -1,13 +1,35 @@
 import { apiRequest, closeModal, escapeHtml, formatTodayStr, openModal, showToast } from "./api.js";
 
-function openImportantDayModal({ item = null, onSaved }) {
+let cachedIcons = null;
+
+async function getIconsCatalog() {
+  if (cachedIcons) return cachedIcons;
+  const data = await apiRequest("/api/important-days/icons");
+  cachedIcons = data.icons || [];
+  return cachedIcons;
+}
+
+function guessIconKey(title, icons) {
+  const text = (title || "").trim().toLowerCase();
+  for (const item of icons) {
+    for (const kw of item.keywords || []) {
+      if (text.includes(kw)) return item.key;
+    }
+  }
+  return "star";
+}
+
+async function openImportantDayModal({ item = null, onSaved }) {
+  const icons = await getIconsCatalog();
   const isEdit = Boolean(item);
+  let selectedIcon = item?.icon || "auto";
+
   const form = document.createElement("form");
   form.className = "form-grid";
   form.innerHTML = `
     <div class="form-row">
       <label for="imp-title">重要日名称 *</label>
-      <input id="imp-title" type="text" required maxlength="120" placeholder="例如：考研初试 / 在一起纪念日 / 生日" value="${escapeHtml(item?.title || "")}">
+      <input id="imp-title" type="text" required maxlength="120" placeholder="例如：恋爱纪念日 / 妈妈生日 / 考研初试" value="${escapeHtml(item?.title || "")}">
     </div>
     <div class="form-row-inline">
       <div class="form-row">
@@ -24,9 +46,28 @@ function openImportantDayModal({ item = null, onSaved }) {
       </div>
     </div>
     <div class="form-row">
+      <label>匹配日历贴纸图标 <span class="hint" id="imp-icon-preview-hint"></span></label>
+      <div class="sticker-picker" id="sticker-picker">
+        <button type="button" class="sticker-opt ${selectedIcon === "auto" ? "active" : ""}" data-icon="auto">
+          <span>✨</span>
+          <small>自动</small>
+        </button>
+        ${icons
+          .map(
+            (ic) => `
+            <button type="button" class="sticker-opt ${selectedIcon === ic.key ? "active" : ""}" data-icon="${ic.key}" title="${escapeHtml(ic.label)}">
+              <img src="${escapeHtml(ic.url)}" alt="${escapeHtml(ic.label)}">
+              <small>${escapeHtml(ic.label.slice(0, 2))}</small>
+            </button>
+          `
+          )
+          .join("")}
+      </div>
+    </div>
+    <div class="form-row">
       <label class="checkbox-label">
         <input id="imp-repeat" type="checkbox" ${item?.repeat_yearly ? "checked" : ""}>
-        每年重复（适用于生日、周年纪念日等）
+        每年重复（生日、周年纪念日等）
       </label>
     </div>
     <div class="form-row">
@@ -39,13 +80,38 @@ function openImportantDayModal({ item = null, onSaved }) {
     </div>
   `;
 
+  const titleInput = form.querySelector("#imp-title");
+  const hintEl = form.querySelector("#imp-icon-preview-hint");
+  function syncPreviewHint() {
+    if (selectedIcon === "auto") {
+      const guessed = guessIconKey(titleInput.value, icons);
+      const found = icons.find((i) => i.key === guessed);
+      hintEl.textContent = found ? `（将自动匹配：${found.label}）` : "";
+    } else {
+      const found = icons.find((i) => i.key === selectedIcon);
+      hintEl.textContent = found ? `（已选：${found.label}）` : "";
+    }
+  }
+  syncPreviewHint();
+  titleInput.addEventListener("input", syncPreviewHint);
+
+  form.querySelectorAll(".sticker-opt").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedIcon = btn.dataset.icon;
+      form.querySelectorAll(".sticker-opt.active").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      syncPreviewHint();
+    });
+  });
+
   form.querySelector("#imp-cancel-btn").addEventListener("click", closeModal);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const payload = {
-      title: form.querySelector("#imp-title").value.trim(),
+      title: titleInput.value.trim(),
       target_date: form.querySelector("#imp-date").value,
       mode: form.querySelector("#imp-mode").value,
+      icon: selectedIcon,
       repeat_yearly: form.querySelector("#imp-repeat").checked,
       notes: form.querySelector("#imp-notes").value.trim(),
     };
@@ -79,13 +145,13 @@ export function initImportantDaysView(container, { onDataChanged }) {
     });
 
     container.innerHTML = `
-      <div class="toolbar">
+      <div class="compact-toolbar">
         <div class="toolbar-group">
-          <button type="button" class="btn ${state.filter === "all" ? "btn-primary" : ""}" data-filter="all">全部（${items.length}）</button>
-          <button type="button" class="btn ${state.filter === "countdown" ? "btn-primary" : ""}" data-filter="countdown">倒计时</button>
-          <button type="button" class="btn ${state.filter === "countup" ? "btn-primary" : ""}" data-filter="countup">正计时</button>
+          <button type="button" class="btn btn-sm ${state.filter === "all" ? "btn-primary" : ""}" data-filter="all">全部（${items.length}）</button>
+          <button type="button" class="btn btn-sm ${state.filter === "countdown" ? "btn-primary" : ""}" data-filter="countdown">倒计时</button>
+          <button type="button" class="btn btn-sm ${state.filter === "countup" ? "btn-primary" : ""}" data-filter="countup">正计时</button>
         </div>
-        <button type="button" class="btn btn-primary" id="imp-add-btn">+ 新增重要日</button>
+        <button type="button" class="btn btn-primary btn-sm" id="imp-add-btn">+ 新增重要日</button>
       </div>
       <div class="important-day-grid" id="imp-grid"></div>
     `;
@@ -103,7 +169,7 @@ export function initImportantDaysView(container, { onDataChanged }) {
 
     const grid = container.querySelector("#imp-grid");
     if (!filtered.length) {
-      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">还没有重要日记录，点击右上角添加一个吧。</div>`;
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;padding:42px;">还没有重要日记录，添加一个生日或纪念日试试，日历里会自动出现可爱贴纸哦～</div>`;
       return;
     }
 
@@ -112,17 +178,18 @@ export function initImportantDaysView(container, { onDataChanged }) {
       const modeClass = item.days_diff === 0 ? "today" : item.effective_mode;
       card.className = `important-day-card ${modeClass}`;
       card.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <strong>${escapeHtml(item.title)}</strong>
-          <span class="badge ${item.effective_mode === "countup" ? "badge-success" : "badge-primary"}">
-            ${item.effective_mode === "countup" ? "正计时" : "倒计时"}${item.repeat_yearly ? " · 每年" : ""}
-          </span>
+        <div class="imp-card-head">
+          <img src="${escapeHtml(item.icon_url)}" alt="" class="imp-card-sticker">
+          <div style="flex:1;min-width:0;">
+            <div class="imp-card-title">${escapeHtml(item.title)}</div>
+            <div class="hint">
+              ${escapeHtml(item.target_date)}
+              ${item.effective_target_date !== item.target_date ? `（下次 ${escapeHtml(item.effective_target_date)}）` : ""}
+            </div>
+          </div>
+          <span class="badge-soft">${item.effective_mode === "countup" ? "正计时" : "倒计时"}${item.repeat_yearly ? " · 每年" : ""}</span>
         </div>
         <div class="important-day-metric">${escapeHtml(item.display_text)}</div>
-        <div class="hint">
-          记录日期：${escapeHtml(item.target_date)}
-          ${item.effective_target_date !== item.target_date ? `（下次：${escapeHtml(item.effective_target_date)}）` : ""}
-        </div>
         ${item.notes ? `<div class="task-notes">${escapeHtml(item.notes)}</div>` : ""}
         <div class="task-actions">
           <button type="button" class="btn btn-sm btn-edit">编辑</button>

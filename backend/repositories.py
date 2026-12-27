@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import calendar
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.db import get_connection
 
@@ -18,7 +18,46 @@ VALID_QUADRANTS = (
 )
 IMPORTANT_QUADRANTS = ("urgent_important", "not_urgent_important")
 VALID_STATUSES = ("todo", "done")
+VALID_REPEAT_RULES = ("none", "daily", "weekly", "monthly")
 VALID_IMPORTANT_DAY_MODES = ("auto", "countdown", "countup")
+VALID_THEMES = ("minimal", "puppy", "ink_cat", "seal", "capybara", "starry")
+
+IMPORTANT_DAY_ICONS: List[Dict[str, Any]] = [
+    {"key": "heart", "label": "爱心纪念", "keywords": ("恋爱", "纪念", "结婚", "表白", "领证", "七夕", "情人", "周年")},
+    {"key": "cake", "label": "生日蛋糕", "keywords": ("生日", "寿辰", "生辰", "周岁")},
+    {"key": "plane", "label": "旅行出发", "keywords": ("旅行", "旅游", "出游", "度假", "机票", "飞机", "秋游", "春游", "露营")},
+    {"key": "exam", "label": "考试学业", "keywords": ("考试", "考研", "答辩", "面试", "毕业", "高考", "四六级", "论文", "开学")},
+    {"key": "star", "label": "目标里程碑", "keywords": ("目标", "打卡", "发薪", "工资", "上线", "发版", "里程碑", "比赛")},
+    {"key": "gift", "label": "节日礼物", "keywords": ("节日", "礼物", "惊喜", "圣诞", "新年", "元旦", "春节", "聚会", "派对")},
+    {"key": "paw", "label": "萌宠日常", "keywords": ("猫", "狗", "宠物", "喵", "汪", "小黑", "毛孩子")},
+    {"key": "home", "label": "暖心居家", "keywords": ("搬家", "回家", "乔迁", "房子", "房租", "家人", "爸妈", "妈妈", "爸爸")},
+]
+VALID_ICON_KEYS = tuple(item["key"] for item in IMPORTANT_DAY_ICONS)
+
+
+def resolve_important_day_icon(title: str, icon: str = "auto") -> str:
+    """根据显式图标或标题关键词解析出最终使用的贴纸图标 key。"""
+    if icon and icon != "auto" and icon in VALID_ICON_KEYS:
+        return icon
+    text = (title or "").strip().lower()
+    for item in IMPORTANT_DAY_ICONS:
+        for kw in item["keywords"]:
+            if kw in text:
+                return item["key"]
+    return "star"
+
+
+def _compute_next_due_date(base_date_str: Optional[str], repeat_rule: str) -> Optional[str]:
+    base = date.fromisoformat(base_date_str) if base_date_str else date.today()
+    if repeat_rule == "daily":
+        return (base + timedelta(days=1)).isoformat()
+    if repeat_rule == "weekly":
+        return (base + timedelta(days=7)).isoformat()
+    if repeat_rule == "monthly":
+        next_year = base.year + (1 if base.month == 12 else 0)
+        next_month = 1 if base.month == 12 else base.month + 1
+        return _safe_date_for_year(next_year, next_month, base.day).isoformat()
+    return None
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^\d{2}:\d{2}$")
@@ -80,6 +119,8 @@ class TaskRepository:
 
     @staticmethod
     def _serialize(row: Any) -> Dict[str, Any]:
+        keys = row.keys()
+        repeat_rule = row["repeat_rule"] if "repeat_rule" in keys else "none"
         return {
             "id": row["id"],
             "title": row["title"],
@@ -88,6 +129,7 @@ class TaskRepository:
             "status": row["status"],
             "due_date": row["due_date"],
             "due_time": row["due_time"],
+            "repeat_rule": repeat_rule or "none",
             "reminder_enabled": bool(row["reminder_enabled"]),
             "reminded_1d_at": row["reminded_1d_at"],
             "reminded_1h_at": row["reminded_1h_at"],
@@ -186,6 +228,10 @@ class TaskRepository:
         if due_time and not due_date:
             raise ValidationError("设置具体时间点前请先选择截止日期")
 
+        repeat_rule = str(data.get("repeat_rule", "none") or "none").strip()
+        if repeat_rule not in VALID_REPEAT_RULES:
+            raise ValidationError("无效的重复周期，请选 none / daily / weekly / monthly")
+
         if "reminder_enabled" in data and data.get("reminder_enabled") is not None:
             reminder_enabled = _to_bool_int(data.get("reminder_enabled"))
         else:
@@ -205,8 +251,8 @@ class TaskRepository:
                     """
                     INSERT INTO tasks (
                         title, notes, quadrant, status, due_date, due_time,
-                        reminder_enabled, created_at, updated_at, completed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        repeat_rule, reminder_enabled, created_at, updated_at, completed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         title,
@@ -215,6 +261,7 @@ class TaskRepository:
                         status,
                         due_date,
                         due_time,
+                        repeat_rule,
                         reminder_enabled,
                         timestamp,
                         timestamp,
@@ -227,12 +274,15 @@ class TaskRepository:
         finally:
             conn.close()
 
-    def update_task(self, task_id: int, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def update_task_with_repeat(
+        self, task_id: int, data: Dict[str, Any]
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """更新任务；若从未完成变为已完成且设置了循环规则，自动生成下一期任务。"""
         conn = get_connection(self.db_path)
         try:
             existing = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
             if not existing:
-                return None
+                return None, None
 
             title = existing["title"]
             if "title" in data:
@@ -274,6 +324,13 @@ class TaskRepository:
             if due_time and not due_date:
                 raise ValidationError("设置具体时间点前请先选择截止日期")
 
+            existing_repeat = existing["repeat_rule"] if "repeat_rule" in existing.keys() else "none"
+            repeat_rule = existing_repeat or "none"
+            if "repeat_rule" in data:
+                repeat_rule = str(data.get("repeat_rule", "none") or "none").strip()
+                if repeat_rule not in VALID_REPEAT_RULES:
+                    raise ValidationError("无效的重复周期")
+
             reminder_enabled = existing["reminder_enabled"]
             if "reminder_enabled" in data:
                 reminder_enabled = _to_bool_int(data.get("reminder_enabled"))
@@ -285,12 +342,15 @@ class TaskRepository:
             reminded_1h_at = None if due_changed else existing["reminded_1h_at"]
 
             timestamp = now_iso()
+            just_completed = existing["status"] != "done" and status == "done"
+            next_task: Optional[Dict[str, Any]] = None
+
             with conn:
                 conn.execute(
                     """
                     UPDATE tasks
                     SET title = ?, notes = ?, quadrant = ?, status = ?,
-                        due_date = ?, due_time = ?, reminder_enabled = ?,
+                        due_date = ?, due_time = ?, repeat_rule = ?, reminder_enabled = ?,
                         reminded_1d_at = ?, reminded_1h_at = ?,
                         updated_at = ?, completed_at = ?
                     WHERE id = ?
@@ -302,6 +362,7 @@ class TaskRepository:
                         status,
                         due_date,
                         due_time,
+                        repeat_rule,
                         reminder_enabled,
                         reminded_1d_at,
                         reminded_1h_at,
@@ -310,10 +371,40 @@ class TaskRepository:
                         task_id,
                     ),
                 )
+
+                if just_completed and repeat_rule in ("daily", "weekly", "monthly"):
+                    next_due_date = _compute_next_due_date(due_date, repeat_rule)
+                    next_reminder = 1 if (reminder_enabled or quadrant in IMPORTANT_QUADRANTS) else 0
+                    cursor = conn.execute(
+                        """
+                        INSERT INTO tasks (
+                            title, notes, quadrant, status, due_date, due_time,
+                            repeat_rule, reminder_enabled, created_at, updated_at, completed_at
+                        ) VALUES (?, ?, ?, 'todo', ?, ?, ?, ?, ?, ?, NULL)
+                        """,
+                        (
+                            title,
+                            notes,
+                            quadrant,
+                            next_due_date,
+                            due_time,
+                            repeat_rule,
+                            next_reminder,
+                            timestamp,
+                            timestamp,
+                        ),
+                    )
+                    next_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (cursor.lastrowid,)).fetchone()
+                    next_task = self._serialize(next_row)
+
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-            return self._serialize(row)
+            return self._serialize(row), next_task
         finally:
             conn.close()
+
+    def update_task(self, task_id: int, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        updated, _ = self.update_task_with_repeat(task_id, data)
+        return updated
 
     def delete_task(self, task_id: int) -> bool:
         conn = get_connection(self.db_path)
@@ -368,6 +459,10 @@ def compute_important_day_metrics(row: Any, today: Optional[date] = None) -> Dic
             display_text = f"距离开始还有 {days_diff} 天"
             short_label = f"还有 {days_diff} 天"
 
+    raw_icon = row["icon"] if "icon" in row.keys() else "auto"
+    raw_icon = raw_icon or "auto"
+    resolved_icon = resolve_important_day_icon(row["title"], raw_icon)
+
     return {
         "id": row["id"],
         "title": row["title"],
@@ -375,6 +470,9 @@ def compute_important_day_metrics(row: Any, today: Optional[date] = None) -> Dic
         "effective_target_date": effective_target.isoformat(),
         "mode": mode,
         "effective_mode": effective_mode,
+        "icon": raw_icon,
+        "resolved_icon": resolved_icon,
+        "icon_url": f"/static/assets/stickers/{resolved_icon}.png",
         "notes": row["notes"],
         "repeat_yearly": repeat_yearly,
         "days_diff": days_diff,
@@ -456,6 +554,9 @@ class ImportantDayRepository:
 
         notes = str(data.get("notes", "") or "").strip()
         repeat_yearly = _to_bool_int(data.get("repeat_yearly"), 0)
+        icon = str(data.get("icon", "auto") or "auto").strip()
+        if icon != "auto" and icon not in VALID_ICON_KEYS:
+            raise ValidationError("无效的贴纸图标类型")
         timestamp = now_iso()
 
         conn = get_connection(self.db_path)
@@ -464,10 +565,10 @@ class ImportantDayRepository:
                 cursor = conn.execute(
                     """
                     INSERT INTO important_days (
-                        title, target_date, mode, notes, repeat_yearly, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        title, target_date, mode, icon, notes, repeat_yearly, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (title, target_date, mode, notes, repeat_yearly, timestamp, timestamp),
+                    (title, target_date, mode, icon, notes, repeat_yearly, timestamp, timestamp),
                 )
                 day_id = cursor.lastrowid
             row = conn.execute("SELECT * FROM important_days WHERE id = ?", (day_id,)).fetchone()
@@ -515,16 +616,23 @@ class ImportantDayRepository:
             if "repeat_yearly" in data:
                 repeat_yearly = _to_bool_int(data.get("repeat_yearly"))
 
+            existing_icon = existing["icon"] if "icon" in existing.keys() else "auto"
+            icon = existing_icon or "auto"
+            if "icon" in data:
+                icon = str(data.get("icon", "auto") or "auto").strip()
+                if icon != "auto" and icon not in VALID_ICON_KEYS:
+                    raise ValidationError("无效的贴纸图标类型")
+
             timestamp = now_iso()
             with conn:
                 conn.execute(
                     """
                     UPDATE important_days
-                    SET title = ?, target_date = ?, mode = ?, notes = ?,
+                    SET title = ?, target_date = ?, mode = ?, icon = ?, notes = ?,
                         repeat_yearly = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (title, target_date, mode, notes, repeat_yearly, timestamp, day_id),
+                    (title, target_date, mode, icon, notes, repeat_yearly, timestamp, day_id),
                 )
             row = conn.execute("SELECT * FROM important_days WHERE id = ?", (day_id,)).fetchone()
             return compute_important_day_metrics(row, today=today)
@@ -551,6 +659,9 @@ SETTING_KEYS = (
     "smtp_password",
     "recipient_email",
     "date_only_reminder_hour",
+    "theme",
+    "bg_opacity",
+    "show_today_bar",
 )
 
 
@@ -583,6 +694,15 @@ class SettingRepository:
         if provider not in ("qq", "163", "custom"):
             provider = "custom"
 
+        theme = str(_get_raw("theme", "puppy")).strip().lower()
+        if theme not in VALID_THEMES:
+            theme = "puppy"
+
+        try:
+            bg_opacity = max(0, min(60, int(_get_raw("bg_opacity", 32))))
+        except (TypeError, ValueError):
+            bg_opacity = 32
+
         return {
             "email_enabled": _to_bool_int(_get_raw("email_enabled", False)) == 1,
             "smtp_provider": provider,
@@ -593,6 +713,9 @@ class SettingRepository:
             "smtp_password": str(_get_raw("smtp_password", "")).strip(),
             "recipient_email": str(_get_raw("recipient_email", "")).strip(),
             "date_only_reminder_hour": str(_get_raw("date_only_reminder_hour", "09:00")).strip() or "09:00",
+            "theme": theme,
+            "bg_opacity": bg_opacity,
+            "show_today_bar": _to_bool_int(_get_raw("show_today_bar", True), default=1) == 1,
         }
 
     def get_public_settings(self) -> Dict[str, Any]:
@@ -647,6 +770,22 @@ class SettingRepository:
         if "date_only_reminder_hour" in data:
             validated_hour = validate_time_str(data.get("date_only_reminder_hour"), "纯日期提醒时刻")
             current["date_only_reminder_hour"] = validated_hour or "09:00"
+
+        if "theme" in data:
+            theme = str(data.get("theme", "")).strip().lower()
+            if theme not in VALID_THEMES:
+                raise ValidationError("不支持的主题名称")
+            current["theme"] = theme
+
+        if "bg_opacity" in data:
+            try:
+                opacity = int(data.get("bg_opacity"))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("背景透明度必须是数字") from exc
+            current["bg_opacity"] = max(0, min(60, opacity))
+
+        if "show_today_bar" in data:
+            current["show_today_bar"] = _to_bool_int(data.get("show_today_bar")) == 1
 
         conn = get_connection(self.db_path)
         try:
@@ -756,4 +895,100 @@ class NotificationRepository:
                 return cursor.rowcount
         finally:
             conn.close()
+
+
+def export_backup_data(db_path: str | Path, defaults: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """导出任务、重要日与外观偏好为安全 JSON（不包含邮箱授权码等隐私信息）。"""
+    tasks = TaskRepository(db_path).list_tasks()
+    important_days = ImportantDayRepository(db_path).list_important_days()
+    settings = SettingRepository(db_path, defaults=defaults).get_public_settings()
+    return {
+        "app": "todo日程表",
+        "version": 3,
+        "exported_at": now_iso(),
+        "tasks": [
+            {
+                "title": t["title"],
+                "notes": t["notes"],
+                "quadrant": t["quadrant"],
+                "status": t["status"],
+                "due_date": t["due_date"],
+                "due_time": t["due_time"],
+                "repeat_rule": t["repeat_rule"],
+                "reminder_enabled": t["reminder_enabled"],
+            }
+            for t in tasks
+        ],
+        "important_days": [
+            {
+                "title": d["title"],
+                "target_date": d["target_date"],
+                "mode": d["mode"],
+                "icon": d["icon"],
+                "notes": d["notes"],
+                "repeat_yearly": d["repeat_yearly"],
+            }
+            for d in important_days
+        ],
+        "appearance": {
+            "theme": settings["theme"],
+            "bg_opacity": settings["bg_opacity"],
+            "show_today_bar": settings["show_today_bar"],
+        },
+    }
+
+
+def import_backup_data(
+    db_path: str | Path,
+    payload: Dict[str, Any],
+    mode: str = "merge",
+    defaults: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """导入 JSON 备份（merge: 追加，replace: 清空旧任务/重要日后恢复）。"""
+    if not isinstance(payload, dict):
+        raise ValidationError("备份文件格式无效")
+    if mode not in ("merge", "replace"):
+        raise ValidationError("导入模式必须是 merge 或 replace")
+
+    tasks_in = payload.get("tasks", [])
+    days_in = payload.get("important_days", [])
+    if not isinstance(tasks_in, list) or not isinstance(days_in, list):
+        raise ValidationError("备份文件中的 tasks 和 important_days 必须是数组")
+
+    if mode == "replace":
+        conn = get_connection(db_path)
+        try:
+            with conn:
+                conn.execute("DELETE FROM notifications")
+                conn.execute("DELETE FROM tasks")
+                conn.execute("DELETE FROM important_days")
+        finally:
+            conn.close()
+
+    task_repo = TaskRepository(db_path)
+    imp_repo = ImportantDayRepository(db_path)
+
+    imported_tasks = 0
+    for item in tasks_in:
+        if isinstance(item, dict) and str(item.get("title", "")).strip():
+            task_repo.create_task(item)
+            imported_tasks += 1
+
+    imported_days = 0
+    for item in days_in:
+        if isinstance(item, dict) and str(item.get("title", "")).strip() and item.get("target_date"):
+            imp_repo.create_important_day(item)
+            imported_days += 1
+
+    appearance = payload.get("appearance")
+    if isinstance(appearance, dict):
+        SettingRepository(db_path, defaults=defaults).update_settings(
+            {k: appearance[k] for k in ("theme", "bg_opacity", "show_today_bar") if k in appearance}
+        )
+
+    return {
+        "mode": mode,
+        "imported_tasks": imported_tasks,
+        "imported_important_days": imported_days,
+    }
 

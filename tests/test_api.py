@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -400,6 +401,112 @@ class Stage2ReminderTests(unittest.TestCase):
         read_resp = self.client.post(f"/api/notifications/{notif_id}/read")
         self.assertEqual(read_resp.status_code, 200)
         self.assertEqual(read_resp.get_json()["unread_count"], 0)
+
+
+class Stage3FeatureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "test_stage3.db"
+        self.app = create_app(db_path=self.db_path, start_scheduler=False)
+        self.client = self.app.test_client()
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def test_repeat_task_auto_creates_next_occurrence(self) -> None:
+        create_resp = self.client.post(
+            "/api/tasks",
+            json={
+                "title": "写周报",
+                "quadrant": "not_urgent_important",
+                "due_date": "2027-01-31",
+                "repeat_rule": "monthly",
+            },
+        )
+        self.assertEqual(create_resp.status_code, 201)
+        task = create_resp.get_json()["task"]
+        self.assertEqual(task["repeat_rule"], "monthly")
+
+        done_resp = self.client.patch(f"/api/tasks/{task['id']}", json={"status": "done"})
+        self.assertEqual(done_resp.status_code, 200)
+        body = done_resp.get_json()
+        self.assertEqual(body["task"]["status"], "done")
+        next_task = body["next_task"]
+        self.assertIsNotNone(next_task)
+        self.assertEqual(next_task["status"], "todo")
+        # 2027-01-31 的下个月回退到 2027-02-28
+        self.assertEqual(next_task["due_date"], "2027-02-28")
+        self.assertEqual(next_task["repeat_rule"], "monthly")
+
+    def test_important_day_icon_auto_match_and_override(self) -> None:
+        auto_resp = self.client.post(
+            "/api/important-days",
+            json={"title": "恋爱周年纪念日", "target_date": "2026-10-15", "mode": "countup"},
+        )
+        self.assertEqual(auto_resp.status_code, 201)
+        imp = auto_resp.get_json()["important_day"]
+        self.assertEqual(imp["resolved_icon"], "heart")
+        self.assertIn("heart.png", imp["icon_url"])
+
+        override_resp = self.client.patch(f"/api/important-days/{imp['id']}", json={"icon": "cake"})
+        self.assertEqual(override_resp.status_code, 200)
+        self.assertEqual(override_resp.get_json()["important_day"]["resolved_icon"], "cake")
+
+    def test_calendar_includes_holiday_cn_data(self) -> None:
+        cal_resp = self.client.get("/api/calendar?year=2026&month=10")
+        self.assertEqual(cal_resp.status_code, 200)
+        holidays = cal_resp.get_json()["holidays"]
+        self.assertIn("2026-10-01", holidays)
+        self.assertTrue(holidays["2026-10-01"]["is_off_day"])
+        self.assertEqual(holidays["2026-10-01"]["name"], "国庆节")
+
+    def test_themes_and_custom_bg_upload_and_delete(self) -> None:
+        themes_resp = self.client.get("/api/themes")
+        self.assertEqual(themes_resp.status_code, 200)
+        ids = [t["id"] for t in themes_resp.get_json()["themes"]]
+        for expected in ("minimal", "puppy", "ink_cat", "seal", "capybara", "starry"):
+            self.assertIn(expected, ids)
+
+        puppy = next(t for t in themes_resp.get_json()["themes"] if t["id"] == "puppy")
+        self.assertIn("urgent_important", puppy["art_urls"])
+        self.assertIn("q1.jpg", puppy["art_urls"]["urgent_important"])
+
+        # 上传本地自定义背景图
+        fake_png = b"\x89PNG\r\n\x1a\nfakebytes"
+        up_resp = self.client.post(
+            "/api/themes/custom-bg/urgent_important",
+            data={"file": (io.BytesIO(fake_png), "mybg.png")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(up_resp.status_code, 200)
+        self.assertTrue(up_resp.get_json()["ok"])
+
+        get_bg = self.client.get("/api/themes/custom-bg/urgent_important")
+        self.assertEqual(get_bg.status_code, 200)
+        self.assertEqual(get_bg.data, fake_png)
+        get_bg.close()
+
+        del_bg = self.client.delete("/api/themes/custom-bg/urgent_important")
+        self.assertEqual(del_bg.status_code, 200)
+        self.assertTrue(del_bg.get_json()["removed"])
+
+    def test_backup_export_hides_password_and_import_restores(self) -> None:
+        self.client.put("/api/settings", json={"smtp_password": "top-secret-password", "theme": "ink_cat", "bg_opacity": 40})
+        self.client.post("/api/tasks", json={"title": "导出测试任务", "quadrant": "urgent_important"})
+        self.client.post("/api/important-days", json={"title": "妈妈生日", "target_date": "2027-05-10"})
+
+        exp_resp = self.client.get("/api/backup/export")
+        self.assertEqual(exp_resp.status_code, 200)
+        raw_text = exp_resp.get_data(as_text=True)
+        self.assertNotIn("top-secret-password", raw_text)
+        backup = exp_resp.get_json()
+        self.assertEqual(len(backup["tasks"]), 1)
+        self.assertEqual(backup["appearance"]["theme"], "ink_cat")
+
+        imp_resp = self.client.post("/api/backup/import", json={"mode": "replace", "data": backup})
+        self.assertEqual(imp_resp.status_code, 200)
+        self.assertEqual(imp_resp.get_json()["imported_tasks"], 1)
+        self.assertEqual(imp_resp.get_json()["imported_important_days"], 1)
 
 
 if __name__ == "__main__":
