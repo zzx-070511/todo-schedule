@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>todo日程表</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <h1>todo日程表</h1>
+      <span class="subtitle">四象限 · 日历联动 · 重要日</span>
+    </div>
+    <nav class="main-nav" id="main-nav">
+      <button type="button" class="nav-btn active" data-tab="quadrants">四象限</button>
+      <button type="button" class="nav-btn" data-tab="calendar">日历</button>
+      <button type="button" class="nav-btn" data-tab="important-days">重要日</button>
+    </nav>
+    <div class="header-actions" id="header-actions"></div>
+  </header>
+
+  <main class="app-main">
+    <section id="view-quadrants" class="view active"></section>
+    <section id="view-calendar" class="view"></section>
+    <section id="view-important-days" class="view"></section>
+  </main>
+
+  <div id="modal-root" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h2 id="modal-title">编辑</h2>
+        <button type="button" class="btn-icon" id="modal-close" aria-label="关闭">×</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

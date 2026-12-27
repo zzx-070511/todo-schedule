@@ -1,0 +1,541 @@
+"""数据访问层（Repository）：集中封装任务与重要日的校验与读写逻辑。"""
+
+from __future__ import annotations
+
+import calendar
+import re
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from backend.db import get_connection
+
+VALID_QUADRANTS = (
+    "urgent_important",
+    "not_urgent_important",
+    "urgent_not_important",
+    "not_urgent_not_important",
+)
+IMPORTANT_QUADRANTS = ("urgent_important", "not_urgent_important")
+VALID_STATUSES = ("todo", "done")
+VALID_IMPORTANT_DAY_MODES = ("auto", "countdown", "countup")
+
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+TIME_RE = re.compile(r"^\d{2}:\d{2}$")
+
+
+class ValidationError(ValueError):
+    """请求参数校验失败时抛出的业务异常。"""
+
+
+def now_iso() -> str:
+    return datetime.now().replace(microsecond=0).isoformat(sep=" ")
+
+
+def validate_date_str(value: Any, field_name: str = "日期") -> Optional[str]:
+    if value is None or str(value).strip() == "":
+        return None
+    text = str(value).strip()
+    if not DATE_RE.match(text):
+        raise ValidationError(f"{field_name}格式必须为 YYYY-MM-DD")
+    try:
+        date.fromisoformat(text)
+    except ValueError as exc:
+        raise ValidationError(f"{field_name}不是有效的日期：{text}") from exc
+    return text
+
+
+def validate_time_str(value: Any, field_name: str = "时间") -> Optional[str]:
+    if value is None or str(value).strip() == "":
+        return None
+    text = str(value).strip()
+    if not TIME_RE.match(text):
+        raise ValidationError(f"{field_name}格式必须为 HH:MM")
+    hour_str, minute_str = text.split(":")
+    hour, minute = int(hour_str), int(minute_str)
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValidationError(f"{field_name}超出有效范围：{text}")
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _to_bool_int(value: Any, default: int = 0) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, int):
+        return 1 if value != 0 else 0
+    return 1 if str(value).strip().lower() in {"1", "true", "yes", "on"} else 0
+
+
+def _safe_date_for_year(year: int, month: int, day: int) -> date:
+    """构建指定年份的日期；若 2 月 29 日遇非闰年则回退到 2 月 28 日。"""
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, min(day, last_day))
+
+
+class TaskRepository:
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = Path(db_path)
+
+    @staticmethod
+    def _serialize(row: Any) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "title": row["title"],
+            "notes": row["notes"],
+            "quadrant": row["quadrant"],
+            "status": row["status"],
+            "due_date": row["due_date"],
+            "due_time": row["due_time"],
+            "reminder_enabled": bool(row["reminder_enabled"]),
+            "reminded_1d_at": row["reminded_1d_at"],
+            "reminded_1h_at": row["reminded_1h_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "completed_at": row["completed_at"],
+        }
+
+    def list_tasks(
+        self,
+        quadrant: Optional[str] = None,
+        status: Optional[str] = None,
+        due_date: Optional[str] = None,
+        month: Optional[str] = None,
+        q: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+
+        if quadrant:
+            if quadrant not in VALID_QUADRANTS:
+                raise ValidationError("无效的象限参数")
+            clauses.append("quadrant = ?")
+            params.append(quadrant)
+
+        if status:
+            if status not in VALID_STATUSES:
+                raise ValidationError("无效的任务状态参数")
+            clauses.append("status = ?")
+            params.append(status)
+
+        if due_date:
+            validated_date = validate_date_str(due_date, "筛选日期")
+            clauses.append("due_date = ?")
+            params.append(validated_date)
+
+        if month:
+            if not re.match(r"^\d{4}-\d{2}$", month.strip()):
+                raise ValidationError("月份格式必须为 YYYY-MM")
+            clauses.append("due_date LIKE ?")
+            params.append(f"{month.strip()}-%")
+
+        if q and q.strip():
+            like_term = f"%{q.strip()}%"
+            clauses.append("(title LIKE ? OR notes LIKE ?)")
+            params.extend([like_term, like_term])
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT * FROM tasks
+            {where_sql}
+            ORDER BY
+                CASE WHEN status = 'todo' THEN 0 ELSE 1 END,
+                CASE WHEN due_date IS NULL THEN 1 ELSE 0 END,
+                due_date ASC,
+                CASE WHEN due_time IS NULL THEN 1 ELSE 0 END,
+                due_time ASC,
+                id DESC
+        """
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._serialize(row) for row in rows]
+        finally:
+            conn.close()
+
+    def list_tasks_for_month(self, year: int, month: int) -> List[Dict[str, Any]]:
+        return self.list_tasks(month=f"{year:04d}-{month:02d}")
+
+    def get_task(self, task_id: int) -> Optional[Dict[str, Any]]:
+        conn = get_connection(self.db_path)
+        try:
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            return self._serialize(row) if row else None
+        finally:
+            conn.close()
+
+    def create_task(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        title = str(data.get("title", "")).strip()
+        if not title:
+            raise ValidationError("事项标题不能为空")
+        if len(title) > 200:
+            raise ValidationError("事项标题不能超过 200 个字符")
+
+        notes = str(data.get("notes", "") or "").strip()
+        quadrant = str(data.get("quadrant", "urgent_important")).strip()
+        if quadrant not in VALID_QUADRANTS:
+            raise ValidationError("无效的象限类型")
+
+        status = str(data.get("status", "todo")).strip()
+        if status not in VALID_STATUSES:
+            raise ValidationError("无效的任务状态")
+
+        due_date = validate_date_str(data.get("due_date"), "截止日期")
+        due_time = validate_time_str(data.get("due_time"), "截止时间")
+        if due_time and not due_date:
+            raise ValidationError("设置具体时间点前请先选择截止日期")
+
+        if "reminder_enabled" in data and data.get("reminder_enabled") is not None:
+            reminder_enabled = _to_bool_int(data.get("reminder_enabled"))
+        else:
+            # 重要象限且设置了截止日期时，默认开启提醒
+            reminder_enabled = 1 if (quadrant in IMPORTANT_QUADRANTS and due_date) else 0
+
+        if not due_date:
+            reminder_enabled = 0
+
+        timestamp = now_iso()
+        completed_at = timestamp if status == "done" else None
+
+        conn = get_connection(self.db_path)
+        try:
+            with conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO tasks (
+                        title, notes, quadrant, status, due_date, due_time,
+                        reminder_enabled, created_at, updated_at, completed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        title,
+                        notes,
+                        quadrant,
+                        status,
+                        due_date,
+                        due_time,
+                        reminder_enabled,
+                        timestamp,
+                        timestamp,
+                        completed_at,
+                    ),
+                )
+                task_id = cursor.lastrowid
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            return self._serialize(row)
+        finally:
+            conn.close()
+
+    def update_task(self, task_id: int, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        conn = get_connection(self.db_path)
+        try:
+            existing = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if not existing:
+                return None
+
+            title = existing["title"]
+            if "title" in data:
+                title = str(data.get("title", "")).strip()
+                if not title:
+                    raise ValidationError("事项标题不能为空")
+                if len(title) > 200:
+                    raise ValidationError("事项标题不能超过 200 个字符")
+
+            notes = existing["notes"]
+            if "notes" in data:
+                notes = str(data.get("notes", "") or "").strip()
+
+            quadrant = existing["quadrant"]
+            if "quadrant" in data:
+                quadrant = str(data.get("quadrant", "")).strip()
+                if quadrant not in VALID_QUADRANTS:
+                    raise ValidationError("无效的象限类型")
+
+            status = existing["status"]
+            completed_at = existing["completed_at"]
+            if "status" in data:
+                status = str(data.get("status", "")).strip()
+                if status not in VALID_STATUSES:
+                    raise ValidationError("无效的任务状态")
+                if status == "done" and existing["status"] != "done":
+                    completed_at = now_iso()
+                elif status == "todo":
+                    completed_at = None
+
+            due_date = existing["due_date"]
+            if "due_date" in data:
+                due_date = validate_date_str(data.get("due_date"), "截止日期")
+
+            due_time = existing["due_time"]
+            if "due_time" in data:
+                due_time = validate_time_str(data.get("due_time"), "截止时间")
+
+            if due_time and not due_date:
+                raise ValidationError("设置具体时间点前请先选择截止日期")
+
+            reminder_enabled = existing["reminder_enabled"]
+            if "reminder_enabled" in data:
+                reminder_enabled = _to_bool_int(data.get("reminder_enabled"))
+            if not due_date:
+                reminder_enabled = 0
+
+            due_changed = (due_date != existing["due_date"]) or (due_time != existing["due_time"])
+            reminded_1d_at = None if due_changed else existing["reminded_1d_at"]
+            reminded_1h_at = None if due_changed else existing["reminded_1h_at"]
+
+            timestamp = now_iso()
+            with conn:
+                conn.execute(
+                    """
+                    UPDATE tasks
+                    SET title = ?, notes = ?, quadrant = ?, status = ?,
+                        due_date = ?, due_time = ?, reminder_enabled = ?,
+                        reminded_1d_at = ?, reminded_1h_at = ?,
+                        updated_at = ?, completed_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        title,
+                        notes,
+                        quadrant,
+                        status,
+                        due_date,
+                        due_time,
+                        reminder_enabled,
+                        reminded_1d_at,
+                        reminded_1h_at,
+                        timestamp,
+                        completed_at,
+                        task_id,
+                    ),
+                )
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            return self._serialize(row)
+        finally:
+            conn.close()
+
+    def delete_task(self, task_id: int) -> bool:
+        conn = get_connection(self.db_path)
+        try:
+            with conn:
+                cursor = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+                return cursor.rowcount > 0
+        finally:
+            conn.close()
+
+
+def compute_important_day_metrics(row: Any, today: Optional[date] = None) -> Dict[str, Any]:
+    """计算重要日的倒计时 / 正计时指标与显示文案。"""
+    current_date = today or date.today()
+    original_target = date.fromisoformat(row["target_date"])
+    mode = row["mode"]
+    repeat_yearly = bool(row["repeat_yearly"])
+
+    if repeat_yearly and mode in ("auto", "countdown"):
+        candidate = _safe_date_for_year(current_date.year, original_target.month, original_target.day)
+        if candidate < current_date:
+            candidate = _safe_date_for_year(current_date.year + 1, original_target.month, original_target.day)
+        effective_target = candidate
+    else:
+        effective_target = original_target
+
+    days_diff = (effective_target - current_date).days
+    abs_days = abs(days_diff)
+    inclusive_days = abs_days + 1
+
+    if mode == "auto":
+        effective_mode = "countdown" if days_diff >= 0 else "countup"
+    else:
+        effective_mode = mode
+
+    if days_diff == 0:
+        display_text = "就是今天！"
+        short_label = "今天"
+    elif effective_mode == "countdown":
+        if days_diff > 0:
+            display_text = f"还有 {days_diff} 天"
+            short_label = f"剩 {days_diff} 天"
+        else:
+            display_text = f"已过目标日 {abs_days} 天"
+            short_label = f"已过 {abs_days} 天"
+    else:
+        # 正计时
+        if days_diff < 0:
+            display_text = f"已过去 {abs_days} 天（第 {inclusive_days} 天）"
+            short_label = f"第 {inclusive_days} 天"
+        else:
+            display_text = f"距离开始还有 {days_diff} 天"
+            short_label = f"还有 {days_diff} 天"
+
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "target_date": row["target_date"],
+        "effective_target_date": effective_target.isoformat(),
+        "mode": mode,
+        "effective_mode": effective_mode,
+        "notes": row["notes"],
+        "repeat_yearly": repeat_yearly,
+        "days_diff": days_diff,
+        "abs_days": abs_days,
+        "inclusive_days": inclusive_days,
+        "display_text": display_text,
+        "short_label": short_label,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+class ImportantDayRepository:
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = Path(db_path)
+
+    def list_important_days(self, today: Optional[date] = None) -> List[Dict[str, Any]]:
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute("SELECT * FROM important_days ORDER BY id DESC").fetchall()
+            items = [compute_important_day_metrics(row, today=today) for row in rows]
+            # 今天最优先，其次按倒计时剩余天数升序，再按正计时天数升序
+            items.sort(
+                key=lambda item: (
+                    0 if item["days_diff"] == 0 else (1 if item["effective_mode"] == "countdown" and item["days_diff"] > 0 else 2),
+                    item["abs_days"],
+                    -item["id"],
+                )
+            )
+            return items
+        finally:
+            conn.close()
+
+    def list_important_days_for_month(self, year: int, month: int, today: Optional[date] = None) -> List[Dict[str, Any]]:
+        """返回指定月份内应当显示的全部重要日（含每年重复的生日/纪念日）。"""
+        conn = get_connection(self.db_path)
+        try:
+            rows = conn.execute("SELECT * FROM important_days ORDER BY target_date ASC, id DESC").fetchall()
+            results: List[Dict[str, Any]] = []
+            for row in rows:
+                target = date.fromisoformat(row["target_date"])
+                occurrence: Optional[date] = None
+                if bool(row["repeat_yearly"]):
+                    if target.month == month:
+                        occurrence = _safe_date_for_year(year, target.month, target.day)
+                else:
+                    if target.year == year and target.month == month:
+                        occurrence = target
+                if occurrence is not None:
+                    item = compute_important_day_metrics(row, today=today)
+                    item["calendar_date"] = occurrence.isoformat()
+                    results.append(item)
+            return results
+        finally:
+            conn.close()
+
+    def get_important_day(self, day_id: int, today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+        conn = get_connection(self.db_path)
+        try:
+            row = conn.execute("SELECT * FROM important_days WHERE id = ?", (day_id,)).fetchone()
+            return compute_important_day_metrics(row, today=today) if row else None
+        finally:
+            conn.close()
+
+    def create_important_day(self, data: Dict[str, Any], today: Optional[date] = None) -> Dict[str, Any]:
+        title = str(data.get("title", "")).strip()
+        if not title:
+            raise ValidationError("重要日名称不能为空")
+        if len(title) > 120:
+            raise ValidationError("重要日名称不能超过 120 个字符")
+
+        target_date = validate_date_str(data.get("target_date"), "目标日期")
+        if not target_date:
+            raise ValidationError("请选择目标日期")
+
+        mode = str(data.get("mode", "auto")).strip()
+        if mode not in VALID_IMPORTANT_DAY_MODES:
+            raise ValidationError("无效的计时方式，请选 auto / countdown / countup")
+
+        notes = str(data.get("notes", "") or "").strip()
+        repeat_yearly = _to_bool_int(data.get("repeat_yearly"), 0)
+        timestamp = now_iso()
+
+        conn = get_connection(self.db_path)
+        try:
+            with conn:
+                cursor = conn.execute(
+                    """
+                    INSERT INTO important_days (
+                        title, target_date, mode, notes, repeat_yearly, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (title, target_date, mode, notes, repeat_yearly, timestamp, timestamp),
+                )
+                day_id = cursor.lastrowid
+            row = conn.execute("SELECT * FROM important_days WHERE id = ?", (day_id,)).fetchone()
+            return compute_important_day_metrics(row, today=today)
+        finally:
+            conn.close()
+
+    def update_important_day(
+        self,
+        day_id: int,
+        data: Dict[str, Any],
+        today: Optional[date] = None,
+    ) -> Optional[Dict[str, Any]]:
+        conn = get_connection(self.db_path)
+        try:
+            existing = conn.execute("SELECT * FROM important_days WHERE id = ?", (day_id,)).fetchone()
+            if not existing:
+                return None
+
+            title = existing["title"]
+            if "title" in data:
+                title = str(data.get("title", "")).strip()
+                if not title:
+                    raise ValidationError("重要日名称不能为空")
+                if len(title) > 120:
+                    raise ValidationError("重要日名称不能超过 120 个字符")
+
+            target_date = existing["target_date"]
+            if "target_date" in data:
+                target_date = validate_date_str(data.get("target_date"), "目标日期")
+                if not target_date:
+                    raise ValidationError("请选择目标日期")
+
+            mode = existing["mode"]
+            if "mode" in data:
+                mode = str(data.get("mode", "")).strip()
+                if mode not in VALID_IMPORTANT_DAY_MODES:
+                    raise ValidationError("无效的计时方式")
+
+            notes = existing["notes"]
+            if "notes" in data:
+                notes = str(data.get("notes", "") or "").strip()
+
+            repeat_yearly = existing["repeat_yearly"]
+            if "repeat_yearly" in data:
+                repeat_yearly = _to_bool_int(data.get("repeat_yearly"))
+
+            timestamp = now_iso()
+            with conn:
+                conn.execute(
+                    """
+                    UPDATE important_days
+                    SET title = ?, target_date = ?, mode = ?, notes = ?,
+                        repeat_yearly = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (title, target_date, mode, notes, repeat_yearly, timestamp, day_id),
+                )
+            row = conn.execute("SELECT * FROM important_days WHERE id = ?", (day_id,)).fetchone()
+            return compute_important_day_metrics(row, today=today)
+        finally:
+            conn.close()
+
+    def delete_important_day(self, day_id: int) -> bool:
+        conn = get_connection(self.db_path)
+        try:
+            with conn:
+                cursor = conn.execute("DELETE FROM important_days WHERE id = ?", (day_id,))
+                return cursor.rowcount > 0
+        finally:
+            conn.close()
