@@ -463,13 +463,24 @@ class Stage3FeatureTests(unittest.TestCase):
     def test_themes_and_custom_bg_upload_and_delete(self) -> None:
         themes_resp = self.client.get("/api/themes")
         self.assertEqual(themes_resp.status_code, 200)
-        ids = [t["id"] for t in themes_resp.get_json()["themes"]]
+        themes_list = themes_resp.get_json()["themes"]
+        ids = [t["id"] for t in themes_list]
         for expected in ("minimal", "puppy", "ink_cat", "seal", "capybara", "starry"):
             self.assertIn(expected, ids)
 
-        puppy = next(t for t in themes_resp.get_json()["themes"] if t["id"] == "puppy")
-        self.assertIn("urgent_important", puppy["art_urls"])
-        self.assertIn("q1.jpg", puppy["art_urls"]["urgent_important"])
+        minimal = next(t for t in themes_list if t["id"] == "minimal")
+        self.assertFalse(minimal["has_art"])
+
+        for art_theme in ("puppy", "ink_cat", "capybara", "seal", "starry"):
+            theme_obj = next(t for t in themes_list if t["id"] == art_theme)
+            self.assertTrue(theme_obj["has_art"])
+            self.assertFalse(theme_obj["is_placeholder"])
+            for idx, q in enumerate(
+                ("urgent_important", "not_urgent_important", "urgent_not_important", "not_urgent_not_important"),
+                start=1,
+            ):
+                self.assertIn(q, theme_obj["art_urls"])
+                self.assertIn(f"q{idx}.jpg", theme_obj["art_urls"][q])
 
         # 上传本地自定义背景图
         fake_png = b"\x89PNG\r\n\x1a\nfakebytes"

@@ -83,7 +83,7 @@ THEME_CATALOG: List[dict] = [
         "name": "星夜疗愈",
         "tagline": "护眼暗色 · 温柔暮蓝星光",
         "is_dark": True,
-        "has_art": False,
+        "has_art": True,
         "has_seal_stamp": False,
         "swatches": ["#15192b", "#f08c7d", "#6ed4bf", "#a799f2"],
     },

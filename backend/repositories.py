@@ -699,9 +699,9 @@ class SettingRepository:
             theme = "puppy"
 
         try:
-            bg_opacity = max(0, min(60, int(_get_raw("bg_opacity", 32))))
+            bg_opacity = max(0, min(85, int(_get_raw("bg_opacity", 45))))
         except (TypeError, ValueError):
-            bg_opacity = 32
+            bg_opacity = 45
 
         return {
             "email_enabled": _to_bool_int(_get_raw("email_enabled", False)) == 1,
@@ -782,7 +782,7 @@ class SettingRepository:
                 opacity = int(data.get("bg_opacity"))
             except (TypeError, ValueError) as exc:
                 raise ValidationError("背景透明度必须是数字") from exc
-            current["bg_opacity"] = max(0, min(60, opacity))
+            current["bg_opacity"] = max(0, min(85, opacity))
 
         if "show_today_bar" in data:
             current["show_today_bar"] = _to_bool_int(data.get("show_today_bar")) == 1

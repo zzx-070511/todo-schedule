@@ -97,7 +97,7 @@ def get_app_config() -> Dict[str, object]:
             "recipient_email": os.environ.get("RECIPIENT_EMAIL", "").strip(),
             "date_only_reminder_hour": os.environ.get("DATE_ONLY_REMINDER_HOUR", "09:00").strip() or "09:00",
             "theme": "puppy",
-            "bg_opacity": 32,
+            "bg_opacity": 45,
             "show_today_bar": True,
         },
     }

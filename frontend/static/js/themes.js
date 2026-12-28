@@ -14,7 +14,7 @@ export function createThemeManager({ onAppearanceChanged }) {
     themes: [],
     customUrls: {},
     activeTheme: "puppy",
-    bgOpacity: 32,
+    bgOpacity: 45,
     showTodayBar: true,
     saveTimer: null,
   };
@@ -29,7 +29,7 @@ export function createThemeManager({ onAppearanceChanged }) {
     root.style.setProperty("--bg-art-opacity", String(state.bgOpacity / 100));
 
     const meta = getActiveThemeMeta();
-    const useArt = state.activeTheme !== "minimal" && state.activeTheme !== "starry";
+    const useArt = state.activeTheme !== "minimal";
     for (const [quadrant, cssVar] of Object.entries(QUADRANT_CSS_VARS)) {
       const customUrl = state.customUrls[quadrant];
       const themeUrl = meta?.art_urls?.[quadrant];
@@ -78,7 +78,7 @@ export function createThemeManager({ onAppearanceChanged }) {
   }
 
   function setOpacity(val, { persist = true } = {}) {
-    state.bgOpacity = Math.max(0, Math.min(60, Number(val) || 0));
+    state.bgOpacity = Math.max(0, Math.min(85, Number(val) || 0));
     applyToDom();
     const label = document.getElementById("theme-popover-opacity-val");
     if (label) label.textContent = `${state.bgOpacity}%`;
@@ -130,7 +130,7 @@ export function createThemeManager({ onAppearanceChanged }) {
           <span>背景插画透明度</span>
           <strong id="theme-popover-opacity-val">${state.bgOpacity}%</strong>
         </div>
-        <input type="range" id="theme-popover-opacity" min="0" max="60" value="${state.bgOpacity}">
+        <input type="range" id="theme-popover-opacity" min="0" max="85" value="${state.bgOpacity}">
       </div>
     `;
 
@@ -154,7 +154,7 @@ export function createThemeManager({ onAppearanceChanged }) {
     state.customUrls = themesResp.custom_urls || {};
     const s = settingsResp.settings || {};
     state.activeTheme = s.theme || "puppy";
-    state.bgOpacity = typeof s.bg_opacity === "number" ? s.bg_opacity : 32;
+    state.bgOpacity = typeof s.bg_opacity === "number" ? s.bg_opacity : 45;
     state.showTodayBar = s.show_today_bar !== false;
     applyToDom();
     renderPopover();

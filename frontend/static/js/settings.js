@@ -290,8 +290,8 @@ export async function openSettingsModal({ themeManager, onCheckNow, onDataChange
             <label for="modal-opacity-slider">背景插画透明度</label>
             <strong id="modal-opacity-val">${snap.bgOpacity}%</strong>
           </div>
-          <input type="range" id="modal-opacity-slider" min="0" max="60" value="${snap.bgOpacity}">
-          <span class="hint">觉得背景抢字时调低，想多看插画时调高（建议 25%–40%）。</span>
+          <input type="range" id="modal-opacity-slider" min="0" max="85" value="${snap.bgOpacity}">
+          <span class="hint">觉得背景抢字时调低，想多看插画时调高（建议 35%–60%）。</span>
         </div>
 
         <label class="checkbox-label">
