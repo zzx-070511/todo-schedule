@@ -24,3 +24,9 @@ env/
 Thumbs.db
 .vscode/
 .idea/
+
+# PyInstaller 打包产物与运行日志（不把二进制 exe 塞进 Git 历史）
+build/
+dist/
+*.spec
+data/app.log

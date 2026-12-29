@@ -519,6 +519,14 @@ class Stage3FeatureTests(unittest.TestCase):
         self.assertEqual(imp_resp.get_json()["imported_tasks"], 1)
         self.assertEqual(imp_resp.get_json()["imported_important_days"], 1)
 
+    def test_frozen_path_config_and_holidays_resource(self) -> None:
+        from backend.config import APP_ROOT_DIR, RESOURCE_DIR
+        from backend.holidays import HOLIDAYS_FILE
+
+        self.assertTrue(RESOURCE_DIR.exists())
+        self.assertTrue(APP_ROOT_DIR.exists())
+        self.assertTrue(HOLIDAYS_FILE.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

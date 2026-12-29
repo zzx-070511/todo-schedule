@@ -7,7 +7,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Optional
 
-HOLIDAYS_FILE = Path(__file__).resolve().parent / "data" / "holidays_cn.json"
+from backend.config import RESOURCE_DIR
+
+HOLIDAYS_FILE = RESOURCE_DIR / "backend" / "data" / "holidays_cn.json"
 
 
 @lru_cache(maxsize=1)

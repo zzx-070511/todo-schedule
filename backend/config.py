@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Dict
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_DATA_DIR = BASE_DIR / "data"
+# 冻结为 .exe 后：
+# - RESOURCE_DIR 指向 PyInstaller 解压的只读资源目录（frontend、holidays_cn.json）
+# - APP_ROOT_DIR 指向 .exe 所在目录（用于持久化保存 data/、.env）
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+APP_ROOT_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent.parent
+)
+
+BASE_DIR = RESOURCE_DIR
+DEFAULT_DATA_DIR = APP_ROOT_DIR / "data"
 DEFAULT_DB_PATH = DEFAULT_DATA_DIR / "todo_schedule.db"
-ENV_FILE_PATH = BASE_DIR / ".env"
+ENV_FILE_PATH = APP_ROOT_DIR / ".env"
 
 SMTP_PRESETS: Dict[str, Dict[str, object]] = {
     "qq": {
