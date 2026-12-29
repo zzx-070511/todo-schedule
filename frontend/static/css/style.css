@@ -355,6 +355,34 @@ textarea {
   border-color: var(--primary);
 }
 
+.theme-switch-btn {
+  border-color: var(--primary);
+  background: var(--surface-solid);
+  padding: 6px 13px;
+  gap: 6px;
+}
+
+.theme-switch-btn:hover {
+  background: var(--primary-soft);
+}
+
+.theme-btn-guide {
+  color: var(--primary);
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.theme-btn-sep {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+.theme-btn-caret {
+  color: var(--primary);
+  font-size: 11px;
+  margin-left: 1px;
+}
+
 .theme-dots {
   display: inline-flex;
   gap: 3px;
@@ -744,40 +772,151 @@ textarea {
 /* ===== 四象限坐标矩阵（中文阅读习惯顺序） ===== */
 .matrix-shell {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
-  grid-template-rows: 24px minmax(0, 1fr);
+  grid-template-columns: 38px minmax(0, 1fr);
+  grid-template-rows: 30px minmax(0, 1fr);
   gap: 8px 10px;
+}
+
+.matrix-shell.is-focused {
+  grid-template-columns: 1fr;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.matrix-shell.is-focused .axis-top,
+.matrix-shell.is-focused .axis-left {
+  display: none;
 }
 
 .axis-top {
   grid-column: 2;
   grid-row: 1;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  padding: 0 6px;
+}
+
+.axis-hseg {
   display: flex;
   align-items: center;
-  justify-content: space-around;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-muted);
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
   letter-spacing: 1px;
+}
+
+.axis-hstem {
+  flex: 1;
+  height: 2.5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.85;
+}
+
+.axis-hlabel {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid currentColor;
+}
+
+.axis-harrow-left {
+  width: 0;
+  height: 0;
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+  border-right: 10px solid currentColor;
+  flex-shrink: 0;
+}
+
+.axis-harrow-right {
+  width: 0;
+  height: 0;
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+  border-left: 10px solid currentColor;
+  flex-shrink: 0;
 }
 
 .axis-left {
   grid-column: 1;
   grid-row: 2;
+  display: grid;
+  grid-template-rows: 1fr auto 1fr;
+  justify-items: center;
+  align-items: stretch;
+  gap: 6px;
+  padding: 6px 0;
+}
+
+.axis-vseg {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: space-around;
-  writing-mode: vertical-rl;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-muted);
-  letter-spacing: 2px;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.axis-vstem {
+  flex: 1;
+  width: 2.5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.85;
+}
+
+.axis-vlabel {
+  flex-shrink: 0;
+  line-height: 1.25;
+  text-align: center;
+  padding: 6px 5px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid currentColor;
+}
+
+.axis-varrow-up {
+  width: 0;
+  height: 0;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-bottom: 10px solid currentColor;
+  flex-shrink: 0;
+}
+
+.axis-varrow-down {
+  width: 0;
+  height: 0;
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-top: 10px solid currentColor;
+  flex-shrink: 0;
+}
+
+.axis-urgent,
+.axis-important {
+  color: var(--q1-accent);
+}
+
+.axis-not-urgent {
+  color: var(--q2-accent);
+}
+
+.axis-not-important {
+  color: var(--q4-accent);
 }
 
 .axis-diamond {
-  font-size: 9px;
-  opacity: 0.45;
+  font-size: 11px;
+  color: var(--primary);
+  opacity: 0.85;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .quadrant-grid {
@@ -789,6 +928,8 @@ textarea {
 }
 
 .matrix-shell.is-focused .quadrant-grid {
+  grid-column: 1;
+  grid-row: 1;
   grid-template-columns: 1fr;
 }
 

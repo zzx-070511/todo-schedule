@@ -374,14 +374,30 @@ export function initQuadrantsView(container, { onDataChanged, getAppearance }) {
 
       <div class="${matrixClasses.join(" ")}">
         <div class="axis-top" aria-hidden="true">
-          <span>紧 急 ←</span>
+          <div class="axis-hseg axis-urgent">
+            <span class="axis-harrow-left"></span>
+            <span class="axis-hlabel">紧 急</span>
+            <span class="axis-hstem"></span>
+          </div>
           <span class="axis-diamond">◆</span>
-          <span>→ 不 紧 急</span>
+          <div class="axis-hseg axis-not-urgent">
+            <span class="axis-hstem"></span>
+            <span class="axis-hlabel">不 紧 急</span>
+            <span class="axis-harrow-right"></span>
+          </div>
         </div>
         <div class="axis-left" aria-hidden="true">
-          <span>重 要 ↑</span>
+          <div class="axis-vseg axis-important">
+            <span class="axis-varrow-up"></span>
+            <span class="axis-vlabel">重<br>要</span>
+            <span class="axis-vstem"></span>
+          </div>
           <span class="axis-diamond">◆</span>
-          <span>↓ 不 重 要</span>
+          <div class="axis-vseg axis-not-important">
+            <span class="axis-vstem"></span>
+            <span class="axis-vlabel">不<br>重<br>要</span>
+            <span class="axis-varrow-down"></span>
+          </div>
         </div>
 
         <div class="quadrant-grid">
