@@ -76,6 +76,8 @@ def main() -> int:
         f"{BASE_DIR / 'frontend'};frontend",
         "--add-data",
         f"{BASE_DIR / 'backend' / 'data' / 'holidays_cn.json'};backend/data",
+        "--add-data",
+        f"{BASE_DIR / 'CHANGELOG.md'};.",
         "--hidden-import",
         "pystray._win32",
     ]

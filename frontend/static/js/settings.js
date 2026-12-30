@@ -13,9 +13,10 @@ function notificationPermissionText() {
 }
 
 export async function openSettingsModal({ themeManager, onCheckNow, onDataChanged, initialSection = "email" }) {
-  const [settingsResp, themesResp] = await Promise.all([
+  const [settingsResp, themesResp, versionResp] = await Promise.all([
     apiRequest("/api/settings"),
     apiRequest("/api/themes"),
+    apiRequest("/api/version"),
   ]);
   const settings = settingsResp.settings || {};
   const presets = settingsResp.presets || {};
@@ -23,6 +24,7 @@ export async function openSettingsModal({ themeManager, onCheckNow, onDataChange
   let customUrls = themesResp.custom_urls || {};
   let activeSection = initialSection;
   let useSeparateRecipient = Boolean(settings.recipient_email && settings.recipient_email !== settings.smtp_user);
+  let lastUpdateInfo = null;
 
   const root = document.createElement("div");
   root.className = "settings-modal-layout";
@@ -33,6 +35,7 @@ export async function openSettingsModal({ themeManager, onCheckNow, onDataChange
         <button type="button" class="settings-tab-btn ${activeSection === "email" ? "active" : ""}" data-sec="email">📧 邮箱与提醒</button>
         <button type="button" class="settings-tab-btn ${activeSection === "appearance" ? "active" : ""}" data-sec="appearance">🎨 外观与背景</button>
         <button type="button" class="settings-tab-btn ${activeSection === "backup" ? "active" : ""}" data-sec="backup">💾 数据备份</button>
+        <button type="button" class="settings-tab-btn ${activeSection === "about" ? "active" : ""}" data-sec="about">ℹ️ 关于与更新</button>
       </div>
       <div class="settings-content" id="settings-sec-body"></div>
     `;
@@ -47,7 +50,8 @@ export async function openSettingsModal({ themeManager, onCheckNow, onDataChange
     const body = root.querySelector("#settings-sec-body");
     if (activeSection === "email") renderEmailSection(body);
     else if (activeSection === "appearance") renderAppearanceSection(body);
-    else renderBackupSection(body);
+    else if (activeSection === "backup") renderBackupSection(body);
+    else renderAboutSection(body);
   }
 
   function renderEmailSection(body) {
@@ -446,6 +450,87 @@ export async function openSettingsModal({ themeManager, onCheckNow, onDataChange
         showToast(`导入失败：${err.message}`, "error");
       } finally {
         e.target.value = "";
+      }
+    });
+  }
+
+  function renderAboutSection(body) {
+    const version = versionResp.version || "0.5.0";
+    const repoUrl = versionResp.repo_url || "";
+    const releasesUrl = versionResp.releases_url || repoUrl;
+    const changelogText = versionResp.changelog || "暂无维护记录";
+
+    function buildStatusHtml(info) {
+      if (!info) {
+        return `<div class="hint">点击右侧按钮即可向 GitHub Releases 检查是否有新版本。</div>`;
+      }
+      if (info.has_update) {
+        const dlUrl = info.asset_download_url || info.release_url || releasesUrl;
+        return `
+          <div class="update-result is-new">
+            <div style="font-weight:700;">✨ 发现新版本 v${escapeHtml(info.latest_version)}${info.published_at ? `（${escapeHtml(info.published_at)}）` : ""}</div>
+            ${info.release_notes ? `<pre class="release-notes-pre">${escapeHtml(info.release_notes)}</pre>` : ""}
+            <div class="toolbar-group" style="margin-top:8px;">
+              <a href="${escapeHtml(dlUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">下载最新版</a>
+              <a href="${escapeHtml(info.release_url || releasesUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">打开发布页</a>
+            </div>
+          </div>
+        `;
+      }
+      if (info.status === "error") {
+        return `<div class="hint" style="color:var(--warning);">${escapeHtml(info.message || "暂时无法连接 GitHub")}</div>`;
+      }
+      return `<div class="hint" style="color:var(--success);font-weight:600;">✓ ${escapeHtml(info.message || `当前已是最新版本（v${version}）`)}</div>`;
+    }
+
+    body.innerHTML = `
+      <div class="form-grid">
+        <div class="version-card">
+          <div class="toolbar-group" style="justify-content:space-between;align-items:center;">
+            <div>
+              <div style="font-size:17px;font-weight:700;">todo日程表 <span class="version-tag">v${escapeHtml(version)}</span></div>
+              <div class="hint" style="margin-top:2px;">
+                开源仓库：<a href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer" class="link-accent">${escapeHtml(repoUrl)}</a>
+              </div>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-check-update">立即检查更新</button>
+          </div>
+          <div id="update-check-status" style="margin-top:12px;">${buildStatusHtml(lastUpdateInfo)}</div>
+        </div>
+
+        <div class="setting-banner">
+          <strong>无损升级提示：</strong>下载新版 <code>todo日程表.exe</code> 后直接覆盖旧版即可，<strong>保留同级 <code>data/</code> 目录</strong>，待办、重要日与邮箱配置都会 100% 保留。
+        </div>
+
+        <div class="form-row">
+          <label>升级维护记录（CHANGELOG）</label>
+          <pre class="changelog-box">${escapeHtml(changelogText)}</pre>
+        </div>
+      </div>
+    `;
+
+    body.querySelector("#btn-check-update").addEventListener("click", async () => {
+      const btn = body.querySelector("#btn-check-update");
+      const statusBox = body.querySelector("#update-check-status");
+      btn.disabled = true;
+      btn.textContent = "检查中…";
+      statusBox.innerHTML = `<div class="hint">正在连接 GitHub Releases 检查最新版本…</div>`;
+      try {
+        lastUpdateInfo = await apiRequest("/api/updates/check?force=1");
+        statusBox.innerHTML = buildStatusHtml(lastUpdateInfo);
+        if (lastUpdateInfo.has_update) {
+          document.getElementById("settings-update-dot")?.classList.remove("hidden");
+          showToast(`发现新版本 v${lastUpdateInfo.latest_version}`, "success");
+        } else if (lastUpdateInfo.status === "error") {
+          showToast(lastUpdateInfo.message, "warning");
+        } else {
+          showToast("当前已是最新版本", "success");
+        }
+      } catch (err) {
+        statusBox.innerHTML = `<div class="hint" style="color:var(--danger);">检查失败：${escapeHtml(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "立即检查更新";
       }
     });
   }

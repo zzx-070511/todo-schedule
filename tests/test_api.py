@@ -528,5 +528,108 @@ class Stage3FeatureTests(unittest.TestCase):
         self.assertTrue(HOLIDAYS_FILE.exists())
 
 
+class Stage4VersionUpdateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.temp_dir.name) / "test_stage4.db"
+        self.app = create_app(db_path=self.db_path, start_scheduler=False)
+        self.client = self.app.test_client()
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def test_version_compare_logic(self) -> None:
+        from backend.update_service import compare_versions
+
+        self.assertEqual(compare_versions("0.10.0", "0.9.0"), 1)
+        self.assertEqual(compare_versions("v0.5.0", "0.5.0"), 0)
+        self.assertEqual(compare_versions("0.5.0", "0.5.0-beta"), 1)
+        self.assertEqual(compare_versions("0.5.0-beta.1", "0.5.0"), -1)
+        self.assertEqual(compare_versions("0.4.9", "0.5.0"), -1)
+
+    def test_check_for_updates_scenarios(self) -> None:
+        from backend.update_service import check_for_updates, clear_update_cache
+
+        clear_update_cache()
+
+        # 1. 发现新版且含 .exe 下载附件
+        def fake_new(url):
+            return 200, {
+                "tag_name": "v0.6.0",
+                "name": "v0.6.0 新功能版",
+                "body": "- 新增快捷识图\n- 修复小问题",
+                "published_at": "2027-01-05T10:00:00Z",
+                "html_url": "https://github.com/zzx-seabao/todo-schedule/releases/tag/v0.6.0",
+                "assets": [
+                    {"name": "notes.txt", "browser_download_url": "https://example.com/notes.txt"},
+                    {"name": "todo日程表.exe", "browser_download_url": "https://example.com/todo.exe"},
+                ],
+            }
+
+        res_new = check_for_updates(current_version="0.5.0", fetcher=fake_new)
+        self.assertTrue(res_new["has_update"])
+        self.assertEqual(res_new["status"], "update_available")
+        self.assertEqual(res_new["latest_version"], "0.6.0")
+        self.assertEqual(res_new["asset_download_url"], "https://example.com/todo.exe")
+
+        # 2. 已是最新版本
+        def fake_same(url):
+            return 200, {"tag_name": "v0.5.0", "name": "v0.5.0", "assets": []}
+
+        res_same = check_for_updates(current_version="0.5.0", fetcher=fake_same)
+        self.assertFalse(res_same["has_update"])
+        self.assertEqual(res_same["status"], "up_to_date")
+
+        # 3. /latest 返回 404，回退列表且找到 prerelease
+        def fake_fallback_pre(url):
+            if url.endswith("/latest"):
+                return 404, None
+            return 200, [
+                {"draft": True, "tag_name": "v9.9.9"},
+                {
+                    "draft": False,
+                    "prerelease": True,
+                    "tag_name": "v0.6.0-beta",
+                    "name": "测试版",
+                    "assets": [{"name": "app.zip", "browser_download_url": "https://example.com/app.zip"}],
+                },
+            ]
+
+        res_pre = check_for_updates(current_version="0.5.0", fetcher=fake_fallback_pre)
+        self.assertTrue(res_pre["has_update"])
+        self.assertEqual(res_pre["latest_version"], "0.6.0-beta")
+        self.assertEqual(res_pre["asset_download_url"], "https://example.com/app.zip")
+
+        # 4. 空发布列表返回 no_release
+        def fake_empty(url):
+            if url.endswith("/latest"):
+                return 404, None
+            return 200, []
+
+        res_empty = check_for_updates(current_version="0.5.0", fetcher=fake_empty)
+        self.assertFalse(res_empty["has_update"])
+        self.assertEqual(res_empty["status"], "no_release")
+
+        # 5. 网络异常友好降级
+        def fake_err(url):
+            raise OSError("network unreachable")
+
+        res_err = check_for_updates(current_version="0.5.0", fetcher=fake_err)
+        self.assertFalse(res_err["has_update"])
+        self.assertEqual(res_err["status"], "error")
+
+    def test_version_and_health_endpoints(self) -> None:
+        health = self.client.get("/api/health").get_json()
+        self.assertEqual(health["version"], "0.5.0")
+
+        ver_resp = self.client.get("/api/version")
+        self.assertEqual(ver_resp.status_code, 200)
+        data = ver_resp.get_json()
+        self.assertEqual(data["version"], "0.5.0")
+        self.assertIn("zzx-seabao/todo-schedule", data["repo_url"])
+        self.assertIn("v0.5.0", data["changelog"])
+        self.assertIn("v0.1.0", data["changelog"])
+
+
 if __name__ == "__main__":
     unittest.main()

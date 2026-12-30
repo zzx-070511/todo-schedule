@@ -16,6 +16,7 @@ from pathlib import Path
 from backend import create_app
 from backend.config import DEFAULT_DATA_DIR, RESOURCE_DIR, get_app_config
 from backend.reminder_service import run_reminder_check
+from backend.version import APP_VERSION
 
 RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_REG_NAME = "TodoScheduleApp"
@@ -223,7 +224,7 @@ def main() -> int:
         pystray.MenuItem("退出 todo日程表", on_quit),
     )
 
-    tray_icon = pystray.Icon("todo-schedule", _load_tray_icon_image(), "todo日程表（后台运行中）", menu)
+    tray_icon = pystray.Icon("todo-schedule", _load_tray_icon_image(), f"todo日程表 v{APP_VERSION}（后台运行中）", menu)
     tray_icon.run()
     return 0
 

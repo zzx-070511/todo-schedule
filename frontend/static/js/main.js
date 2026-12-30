@@ -78,6 +78,53 @@ document.getElementById("settings-open-btn").addEventListener("click", () => {
   });
 });
 
+const updateBanner = document.getElementById("update-banner");
+const settingsUpdateDot = document.getElementById("settings-update-dot");
+const DISMISSED_VER_KEY = "todo_dismissed_update_version";
+
+async function checkUpdateOnStartup() {
+  try {
+    const info = await apiRequest("/api/updates/check");
+    if (!info || !info.has_update) return;
+
+    settingsUpdateDot?.classList.remove("hidden");
+
+    const dismissed = localStorage.getItem(DISMISSED_VER_KEY);
+    if (dismissed === info.latest_version || !updateBanner) return;
+
+    const downloadUrl = info.asset_download_url || info.release_url;
+    const summaryText = info.release_name ? `（${info.release_name}）` : "";
+    updateBanner.innerHTML = `
+      <div class="update-banner-main">
+        <span class="update-pill">新版本</span>
+        <span>发现新版本 <strong>v${escapeHtml(info.latest_version)}</strong>${escapeHtml(summaryText)}，覆盖旧版 exe 即可无损升级（保留 data/ 目录）。</span>
+      </div>
+      <div class="update-banner-actions">
+        <a href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">前往下载</a>
+        <button type="button" class="btn btn-sm" id="update-banner-detail">查看详情</button>
+        <button type="button" class="btn-icon-sm" id="update-banner-dismiss" title="暂不提醒此版本">×</button>
+      </div>
+    `;
+    updateBanner.classList.remove("hidden");
+
+    updateBanner.querySelector("#update-banner-detail")?.addEventListener("click", () => {
+      openSettingsModal({
+        themeManager,
+        onCheckNow: refreshNotifications,
+        onDataChanged: refreshAllViews,
+        initialSection: "about",
+      });
+    });
+
+    updateBanner.querySelector("#update-banner-dismiss")?.addEventListener("click", () => {
+      localStorage.setItem(DISMISSED_VER_KEY, info.latest_version);
+      updateBanner.classList.add("hidden");
+    });
+  } catch {
+    // 离线或接口暂不可用时静默忽略，不打扰正常使用
+  }
+}
+
 function emailStatusBadge(item) {
   if (item.email_status === "sent") return `<span class="badge-soft ok">邮件已发</span>`;
   if (item.email_status === "failed") {
@@ -183,4 +230,5 @@ navButtons.forEach((btn) => {
   await switchTab("quadrants");
   await refreshNotifications();
   setInterval(refreshNotifications, 15000);
+  checkUpdateOnStartup();
 })();

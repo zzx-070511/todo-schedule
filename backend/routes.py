@@ -11,6 +11,8 @@ from flask import Blueprint, current_app, jsonify, request, send_from_directory
 from backend.config import BASE_DIR, SMTP_PRESETS
 from backend.holidays import get_holidays_for_month
 from backend.reminder_service import run_reminder_check, send_smtp_email
+from backend.update_service import check_for_updates, read_changelog_text
+from backend.version import APP_NAME, APP_VERSION, GITHUB_RELEASES_URL, GITHUB_REPO_URL
 from backend.repositories import (
     IMPORTANT_DAY_ICONS,
     VALID_QUADRANTS,
@@ -153,7 +155,26 @@ def handle_validation_error(err: ValidationError):
 
 @api_bp.get("/health")
 def health_check():
-    return jsonify({"status": "ok", "app": "todo日程表"})
+    return jsonify({"status": "ok", "app": APP_NAME, "version": APP_VERSION})
+
+
+@api_bp.get("/version")
+def get_version_info():
+    return jsonify(
+        {
+            "app_name": APP_NAME,
+            "version": APP_VERSION,
+            "repo_url": GITHUB_REPO_URL,
+            "releases_url": GITHUB_RELEASES_URL,
+            "changelog": read_changelog_text(),
+        }
+    )
+
+
+@api_bp.get("/updates/check")
+def check_updates():
+    force = request.args.get("force", "").strip().lower() in {"1", "true", "yes"}
+    return jsonify(check_for_updates(current_version=APP_VERSION, force=force))
 
 
 @api_bp.get("/tasks")

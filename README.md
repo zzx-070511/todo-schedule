@@ -50,6 +50,12 @@ python scripts/slice_theme_art.py theme 你的图片路径.jpg ink_cat
 
 你也可以在网页右上角 **⚙️ 设置 → 外观与背景** 中上传私人自定义背景图（自动保存在 `.gitignore` 忽略的 `data/custom_themes/`，仅本机可见，绝不上传 GitHub）。
 
+## 版本更新与升级维护记录
+
+- **内置检查更新**：程序启动时会自动静默检查 GitHub Releases 是否有新版本，有新版会在顶栏提示；也可在右上角 **⚙️ 设置 → 关于与更新** 手动点击「立即检查更新」。
+- **无损覆盖升级**：更新时只需用新版 `todo日程表.exe` 覆盖旧版，保留同级 `data/` 目录不动，所有历史数据都会完整保留。
+- **升级维护记录**：每一版的新增功能、优化与修复详见 [CHANGELOG.md](./CHANGELOG.md)。
+
 ## 致谢与开源数据
 
 - 中国法定节假日与调休离线数据（2026–2027）来自 [NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn)。
@@ -91,3 +97,4 @@ todo-schedule/
 - [x] **阶段 1**：四象限待办、日历联动与重要日倒计时/正计时核心功能
 - [x] **阶段 2**：到期提醒引擎、QQ/163 邮箱 SMTP 发信与浏览器通知
 - [x] **阶段 3**：前端全面视觉重构（6 套主题 + 透明度滑块 + 2026–2027 节假日与农历 + 重要日贴纸 + 重复任务 + 拖拽与聚焦展开 + 小白引导式设置与数据备份）
+- [x] **阶段 4**：独立 Windows `.exe` 打包（无黑框独立窗口 + 系统托盘常驻）与内置 GitHub Releases 版本更新检测（详见 [CHANGELOG.md](./CHANGELOG.md)）
